@@ -53,7 +53,11 @@ A production-ready creative operations dashboard built for **Aspire World**. It 
 ├── supabase/
 │   ├── migrations/         # Auto-deployed migrations via Supabase GitHub integration
 │   │   ├── 20261114000000_init.sql    # Tables, RLS policies, auto-profile trigger
-│   │   └── 20261114000001_storage.sql # Storage bucket and security policies
+│   │   ├── 20261114000001_storage.sql # Storage bucket and security policies
+│   │   ├── 20261124170000_lead_tracker_enhancements.sql # CRM lead hold fields & tracking
+│   │   └── 20261125000000_collaboration_system.sql # Activity feed, change events, notifications
+│   ├── rollbacks/          # Manual rollback scripts (isolated from auto-discovery)
+│   │   └── 20261125000000_collaboration_system_rollback.sql # Atomic rollback & data preservation
 │   └── seed.sql            # Initial November 2026 content items and leads
 ├── vercel.json             # Vercel deployment configuration with SPA route rewrite
 └── vite.config.ts          # Clean Vite 8 configuration

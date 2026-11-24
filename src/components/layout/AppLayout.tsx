@@ -14,6 +14,7 @@ interface AppLayoutProps {
   toast?: string;
   theme?: Theme;
   onToggleTheme?: () => void;
+  isReviewer?: boolean;
 }
 
 export function AppLayout({
@@ -26,12 +27,13 @@ export function AppLayout({
   toast,
   theme,
   onToggleTheme,
+  isReviewer = false,
 }: AppLayoutProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const nav = [
+  const baseNav = [
     ['/calendar', 'Month overview'],
     ['/board', 'Week board'],
     ['/references', 'Reference library'],
@@ -39,6 +41,10 @@ export function AppLayout({
     ['/planner', 'Monthly planner'],
     ['/leads', 'Lead tracker'],
   ] as const;
+
+  const nav = isReviewer 
+    ? baseNav.filter(([path]) => path !== '/leads')
+    : baseNav;
 
   const currentPath = location.pathname === '/' ? '/calendar' : location.pathname;
 

@@ -84,9 +84,11 @@ export function useAuth() {
     setProfile(null);
   }
 
-  const isAdmin = profile?.role === 'admin';
-  const isEditor = profile?.role === 'editor';
-  const isReviewer = profile?.role === 'reviewer';
+  const isActive = isSupabaseConfigured ? Boolean(profile?.is_active) : true;
+  const isPendingApproval = Boolean(user && profile && !profile.is_active);
+  const isAdmin = isActive && profile?.role === 'admin';
+  const isEditor = isActive && profile?.role === 'editor';
+  const isReviewer = isActive && profile?.role === 'reviewer';
   const canWrite = isAdmin || isEditor;
 
   return { 
@@ -96,6 +98,8 @@ export function useAuth() {
     signIn, 
     signUp, 
     signOut, 
+    isActive,
+    isPendingApproval,
     isAdmin, 
     isEditor, 
     isReviewer, 

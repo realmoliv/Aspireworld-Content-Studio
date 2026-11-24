@@ -21,7 +21,7 @@ function ContentStudioApp() {
   const routeMatch = location.pathname.match(/^\/items\/([^/]+)/);
   const routeItemId = routeMatch ? decodeURIComponent(routeMatch[1]) : null;
 
-  const { user, profile, signOut, isSupabaseConfigured, canWrite, isAdmin, loading: authLoading } = useAuth();
+  const { user, profile, signOut, isSupabaseConfigured, canWrite, isAdmin, isReviewer, isPendingApproval, loading: authLoading } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const [demoMode, setDemoMode] = useState(!isSupabaseConfigured);
   const studio = useContentStudio(user?.id);
@@ -324,6 +324,40 @@ function ContentStudioApp() {
     return <AuthView onBypassDemo={() => setDemoMode(true)} />;
   }
 
+  if (isSupabaseConfigured && user && isPendingApproval) {
+    return (
+      <div className="drawer-backdrop" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <div 
+          style={{
+            background: 'var(--surface)',
+            border: '1px solid var(--line)',
+            borderRadius: '4px',
+            maxWidth: '28rem',
+            padding: 'var(--space-5)',
+            textAlign: 'center',
+            boxShadow: '0 20px 40px rgba(0,0,0,0.8)',
+          }}
+        >
+          <img src="/aspire-globe.svg" alt="Aspire World" style={{ width: '3rem', height: '3rem', margin: '0 auto var(--space-2)' }} />
+          <h2 style={{ fontFamily: 'Bebas Neue', fontSize: '2rem', letterSpacing: '0.04em', margin: '0 0 var(--space-2) 0' }}>
+            MEMBERSHIP PENDING APPROVAL
+          </h2>
+          <p style={{ color: 'var(--grey)', fontSize: '0.85rem', lineHeight: 1.5, marginBottom: 'var(--space-4)' }}>
+            Your account ({user.email}) has been registered. An Aspire World administrator must approve your workspace access before you can enter the studio.
+          </p>
+          <button 
+            type="button" 
+            onClick={signOut} 
+            className="btn btn-secondary" 
+            style={{ width: '100%', fontSize: '0.8rem', padding: '0.5rem' }}
+          >
+            SIGN OUT / SWITCH ACCOUNT
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   const displayName = profile?.full_name || (user?.email ? user.email.split('@')[0] : 'Team Member');
   const displayInitials = profile?.avatar_initials || (displayName ? displayName.slice(0, 2).toUpperCase() : 'AW');
   const displayRole = user
@@ -340,6 +374,7 @@ function ContentStudioApp() {
       toast={toast}
       theme={theme}
       onToggleTheme={toggleTheme}
+      isReviewer={isReviewer}
     >
       {isConnected && !studio.isLoaded ? (
         <div
@@ -464,13 +499,16 @@ function ContentStudioApp() {
         <Route
           path="/leads"
           element={
-            <LeadsView
-              leads={leads}
-              setLeads={setLocalLeads}
-              teamMembers={studio.teamMembers}
-              currentUser={profile?.full_name || user?.email?.split('@')[0] || 'Akshay Kumar'}
-              setToast={setToast}
-              onAddLead={async () => {
+            isReviewer ? (
+              <Navigate to="/calendar" replace />
+            ) : (
+              <LeadsView
+                leads={leads}
+                setLeads={setLocalLeads}
+                teamMembers={studio.teamMembers}
+                currentUser={profile?.full_name || user?.email?.split('@')[0] || 'Akshay Kumar'}
+                setToast={setToast}
+                onAddLead={async () => {
                 const currentUserName = profile?.full_name || 'Akshay Kumar';
                 const newFallbackLead: Lead = {
                   id: `l${Date.now()}`,
@@ -524,8 +562,9 @@ function ContentStudioApp() {
                 setToast('Lead removed.');
               }}
             />
-          }
-        />
+          )
+        }
+      />
         <Route path="*" element={<Navigate to="/calendar" replace />} />
       </Routes>
       )}
