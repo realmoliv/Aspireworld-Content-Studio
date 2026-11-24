@@ -239,6 +239,8 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER STABLE;
 
+REVOKE ALL ON FUNCTION public.user_role() FROM PUBLIC, authenticated;
 GRANT ALL ON FUNCTION public.user_role() TO PUBLIC;
+GRANT ALL ON FUNCTION public.user_role() TO service_role;
 
 COMMIT;

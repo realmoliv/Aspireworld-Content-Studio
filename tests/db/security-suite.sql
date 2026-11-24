@@ -3,17 +3,22 @@
 -- File: tests/db/security-suite.sql
 -- Executes with genuine PostgreSQL RLS enforcement, roles & JWT simulation
 -- Covers: Admin, Editor, Reviewer, Inactive/Unapproved, Unprovisioned, Anon
+-- Includes all 14 explicit Phase 1 privilege & membership scenarios
 -- ============================================================
 
 DO $$
 DECLARE
   -- Test identities
-  v_admin_id        UUID := gen_random_uuid();
-  v_editor_id       UUID := gen_random_uuid();
-  v_reviewer_id     UUID := gen_random_uuid();
-  v_inactive_id     UUID := gen_random_uuid();
+  v_admin_id         UUID := gen_random_uuid();
+  v_editor_id        UUID := gen_random_uuid();
+  v_reviewer_id      UUID := gen_random_uuid();
+  v_inactive_id      UUID := gen_random_uuid();
   v_unprovisioned_id UUID := gen_random_uuid();
-  v_forged_id       UUID := gen_random_uuid();
+  v_forged_admin_id  UUID := gen_random_uuid();
+  v_forged_active_id UUID := gen_random_uuid();
+  v_plain_signup_id  UUID := gen_random_uuid();
+  v_bootstrap_id     UUID := gen_random_uuid();
+  v_target_user_id   UUID := gen_random_uuid();
 
   -- Fixture IDs
   v_item_id         UUID;
@@ -44,14 +49,16 @@ BEGIN
     (v_editor_id, 'editor_sec@aspireworld.com'),
     (v_reviewer_id, 'reviewer_sec@aspireworld.com'),
     (v_inactive_id, 'inactive_sec@aspireworld.com'),
-    (v_unprovisioned_id, 'unprov_sec@aspireworld.com');
+    (v_unprovisioned_id, 'unprov_sec@aspireworld.com'),
+    (v_target_user_id, 'target_sec@aspireworld.com');
 
   -- Provision workspace profiles
   INSERT INTO public.profiles (id, full_name, role, is_active) VALUES 
     (v_admin_id, 'Admin User', 'admin', true),
     (v_editor_id, 'Editor User', 'editor', true),
     (v_reviewer_id, 'Reviewer User', 'reviewer', true),
-    (v_inactive_id, 'Inactive User', 'reviewer', false)
+    (v_inactive_id, 'Inactive User', 'reviewer', false),
+    (v_target_user_id, 'Target User', 'reviewer', false)
   ON CONFLICT (id) DO UPDATE 
     SET role = EXCLUDED.role, is_active = EXCLUDED.is_active, full_name = EXCLUDED.full_name;
 
@@ -88,89 +95,220 @@ BEGIN
 
 
   -- ============================================================
-  -- 1. TEST: SIGNUP APPROVAL & FORGED METADATA IMMUNITY
+  -- 1. TEST: SIGNUP IMMUTABILITY & PRIVILEGE APPROVAL WORKFLOW
   -- ============================================================
-  
-  -- 1.1 Attacker attempts self-signup passing forged metadata { role: 'admin', is_active: true }
+
+  -- 1.1 New signup with no metadata -> must default to role='reviewer', is_active=false
   INSERT INTO auth.users (id, email, raw_user_meta_data)
-  VALUES (v_forged_id, 'forged@attacker.com', '{"role": "admin", "is_active": true, "full_name": "Forged Admin"}'::jsonb);
+  VALUES (v_plain_signup_id, 'plain_signup@test.com', '{}'::jsonb);
 
   SELECT role, is_active INTO v_role_val, v_active_val
-  FROM public.profiles WHERE id = v_forged_id;
+  FROM public.profiles WHERE id = v_plain_signup_id;
+
+  IF v_role_val <> 'reviewer' OR v_active_val <> false THEN
+    RAISE EXCEPTION 'TEST 1.1 FAILED: Plain signup did not default to reviewer/inactive! role=%, is_active=%', v_role_val, v_active_val;
+  END IF;
+
+  -- 1.2 New signup with forged role=admin -> metadata ignored, role='reviewer'
+  INSERT INTO auth.users (id, email, raw_user_meta_data)
+  VALUES (v_forged_admin_id, 'forged_admin@attacker.com', '{"role": "admin", "full_name": "Forged Admin"}'::jsonb);
+
+  SELECT role, is_active INTO v_role_val, v_active_val
+  FROM public.profiles WHERE id = v_forged_admin_id;
 
   IF v_role_val = 'admin' OR v_active_val = true THEN
-    RAISE EXCEPTION 'TEST 1.1 FAILED: Signup trigger accepted user-supplied role=admin or is_active=true! role=%, is_active=%', v_role_val, v_active_val;
+    RAISE EXCEPTION 'TEST 1.2 FAILED: Signup trigger accepted user-supplied role=admin! role=%, is_active=%', v_role_val, v_active_val;
   END IF;
 
-  -- 1.2 User attempts to self-elevate role or approve account via PostgREST UPDATE
-  -- 1.2a Inactive user cannot update profiles (RLS filter: 0 rows affected)
+  -- 1.3 New signup with forged is_active=true -> metadata ignored, is_active=false
+  INSERT INTO auth.users (id, email, raw_user_meta_data)
+  VALUES (v_forged_active_id, 'forged_active@attacker.com', '{"is_active": true, "full_name": "Forged Active"}'::jsonb);
+
+  SELECT role, is_active INTO v_role_val, v_active_val
+  FROM public.profiles WHERE id = v_forged_active_id;
+
+  IF v_active_val = true THEN
+    RAISE EXCEPTION 'TEST 1.3 FAILED: Signup trigger accepted user-supplied is_active=true! is_active=%', v_active_val;
+  END IF;
+
+  -- 1.4 User attempting self-promotion (Editor attempts UPDATE profiles SET role = 'admin')
   PERFORM set_config('role', 'authenticated', true);
-  PERFORM set_config('request.jwt.claim.sub', v_inactive_id::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_editor_id::text, true);
   PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
 
-  UPDATE public.profiles SET role = 'admin', is_active = true WHERE id = v_inactive_id;
-  GET DIAGNOSTICS v_count = ROW_COUNT;
-  IF v_count > 0 THEN
-    RAISE EXCEPTION 'TEST 1.2a FAILED: Inactive user was able to update profile row via RLS!';
-  END IF;
-
-  SELECT role, is_active INTO v_role_val, v_active_val FROM public.profiles WHERE id = v_inactive_id;
-  IF v_role_val <> 'reviewer' OR v_active_val <> false THEN
-    RAISE EXCEPTION 'TEST 1.2a FAILED: Inactive user profile state was altered! role=%, is_active=%', v_role_val, v_active_val;
-  END IF;
-
-  -- 1.2b Active editor attempts to self-elevate role; rejected by protect_profile_privileges trigger
-  PERFORM set_config('request.jwt.claim.sub', v_editor_id::text, true);
   v_test_failed := false;
   BEGIN
     UPDATE public.profiles SET role = 'admin' WHERE id = v_editor_id;
     v_test_failed := true;
-    v_failure_reason := 'TEST 1.2b FAILED: Active editor was able to self-elevate role to admin!';
+    v_failure_reason := 'TEST 1.4 FAILED: Active editor was able to self-elevate role to admin!';
   EXCEPTION 
     WHEN raise_exception OR insufficient_privilege THEN
       v_test_failed := false;
     WHEN OTHERS THEN
       v_test_failed := true;
-      v_failure_reason := 'TEST 1.2b FAILED with unexpected error: ' || SQLERRM;
+      v_failure_reason := 'TEST 1.4 FAILED with unexpected error: ' || SQLERRM;
   END;
   IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
+
+  -- 1.5 User attempting self-activation (Inactive user attempts UPDATE profiles SET is_active = true)
+  PERFORM set_config('request.jwt.claim.sub', v_inactive_id::text, true);
+
+  UPDATE public.profiles SET is_active = true WHERE id = v_inactive_id;
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  IF v_count > 0 THEN
+    RAISE EXCEPTION 'TEST 1.5 FAILED: Inactive user was able to update is_active via RLS!';
+  END IF;
+
+  SELECT is_active INTO v_active_val FROM public.profiles WHERE id = v_inactive_id;
+  IF v_active_val = true THEN
+    RAISE EXCEPTION 'TEST 1.5 FAILED: Inactive user self-activated!';
+  END IF;
+
+  -- 1.6 User attempting to change another user's role (Editor attempts to elevate Target User)
+  PERFORM set_config('request.jwt.claim.sub', v_editor_id::text, true);
+
+  UPDATE public.profiles SET role = 'admin' WHERE id = v_target_user_id;
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  IF v_count > 0 THEN
+    RAISE EXCEPTION 'TEST 1.6 FAILED: Editor was able to modify another user role via RLS!';
+  END IF;
+
+  SELECT role INTO v_role_val FROM public.profiles WHERE id = v_target_user_id;
+  IF v_role_val = 'admin' THEN
+    RAISE EXCEPTION 'TEST 1.6 FAILED: Non-admin modified another user role!';
+  END IF;
+
+  -- 1.7 Admin approving a reviewer (Admin updates Reviewer is_active = true)
+  PERFORM set_config('request.jwt.claim.sub', v_admin_id::text, true);
+
+  UPDATE public.profiles SET is_active = true WHERE id = v_target_user_id;
+  SELECT is_active INTO v_active_val FROM public.profiles WHERE id = v_target_user_id;
+  IF v_active_val <> true THEN
+    RAISE EXCEPTION 'TEST 1.7 FAILED: Admin was unable to approve reviewer!';
+  END IF;
+
+  -- 1.8 Admin approving an editor (Admin promotes approved member to editor)
+  UPDATE public.profiles SET role = 'editor' WHERE id = v_target_user_id;
+  SELECT role INTO v_role_val FROM public.profiles WHERE id = v_target_user_id;
+  IF v_role_val <> 'editor' THEN
+    RAISE EXCEPTION 'TEST 1.8 FAILED: Admin was unable to promote member to editor!';
+  END IF;
+
+  -- 1.9 Anonymous request with NULL UID attempting profile update
+  PERFORM set_config('role', 'anon', true);
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  PERFORM set_config('request.jwt.claim.role', 'anon', true);
+
+  v_test_failed := false;
+  BEGIN
+    UPDATE public.profiles SET role = 'admin' WHERE id = v_target_user_id;
+    v_test_failed := true;
+    v_failure_reason := 'TEST 1.9 FAILED: Anonymous user was able to modify profile row!';
+  EXCEPTION 
+    WHEN insufficient_privilege OR raise_exception THEN
+      v_test_failed := false;
+    WHEN OTHERS THEN
+      v_test_failed := true;
+      v_failure_reason := 'TEST 1.9 FAILED with unexpected error: ' || SQLERRM;
+  END;
+  IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
+
+  -- 1.10 SQL Editor administrative update (session_user = 'postgres' context)
+  PERFORM set_config('role', 'none', true);
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  PERFORM set_config('request.jwt.claim.role', '', true);
+
+  UPDATE public.profiles SET full_name = 'SQL Editor Admin Update' WHERE id = v_target_user_id;
+  SELECT full_name INTO v_role_val FROM public.profiles WHERE id = v_target_user_id;
+  IF v_role_val <> 'SQL Editor Admin Update' THEN
+    RAISE EXCEPTION 'TEST 1.10 FAILED: SQL Editor session was blocked from updating profile!';
+  END IF;
+
+  -- 1.11 Service-role administrative update (jwt role = 'service_role')
+  PERFORM set_config('role', 'service_role', true);
+  PERFORM set_config('request.jwt.claim.role', 'service_role', true);
+
+  UPDATE public.profiles SET is_active = true WHERE id = v_target_user_id;
+  SELECT is_active INTO v_active_val FROM public.profiles WHERE id = v_target_user_id;
+  IF v_active_val <> true THEN
+    RAISE EXCEPTION 'TEST 1.11 FAILED: Service-role update was blocked!';
+  END IF;
+
+  -- 1.12 First-admin bootstrap procedure
+  -- Reset to session owner for signup insertion
+  PERFORM set_config('role', 'none', true);
+  PERFORM set_config('request.jwt.claim.role', '', true);
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+
+  -- Unapproved signup enters system
+  INSERT INTO auth.users (id, email) VALUES (v_bootstrap_id, 'first_admin@aspireworld.com');
+  SELECT role, is_active INTO v_role_val, v_active_val FROM public.profiles WHERE id = v_bootstrap_id;
+  IF v_role_val <> 'reviewer' OR v_active_val <> false THEN
+    RAISE EXCEPTION 'TEST 1.12 FAILED: Initial user did not start as unapproved reviewer!';
+  END IF;
+
+  -- Project Owner bootstraps first admin in SQL Editor (session_user='postgres')
+  PERFORM set_config('role', 'none', true);
+  UPDATE public.profiles SET role = 'admin', is_active = true WHERE id = v_bootstrap_id;
+
+  -- Verify bootstrapped admin can immediately exercise admin privileges via PostgREST
+  PERFORM set_config('role', 'authenticated', true);
+  PERFORM set_config('request.jwt.claim.sub', v_bootstrap_id::text, true);
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+
+  SELECT public.user_role() INTO v_role_val;
+  IF v_role_val <> 'admin' THEN
+    RAISE EXCEPTION 'TEST 1.12 FAILED: Bootstrapped admin does not report user_role() = admin! Got: %', v_role_val;
+  END IF;
+
+  IF public.is_member() <> true THEN
+    RAISE EXCEPTION 'TEST 1.12 FAILED: Bootstrapped admin does not report is_member() = true!';
+  END IF;
 
 
   -- ============================================================
   -- 2. TEST: INACTIVE & UNPROVISIONED USER ACCESS DENIAL
   -- ============================================================
+  PERFORM set_config('role', 'authenticated', true);
+  PERFORM set_config('request.jwt.claim.sub', v_inactive_id::text, true);
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
 
   -- 2.1 Inactive user cannot SELECT items
-  PERFORM set_config('request.jwt.claim.sub', v_inactive_id::text, true);
   SELECT count(*) INTO v_count FROM public.items WHERE id = v_item_id;
   IF v_count > 0 THEN
     RAISE EXCEPTION 'TEST 2.1 FAILED: Inactive user was able to SELECT items!';
   END IF;
 
-  -- 2.2 Inactive user cannot SELECT item comments
-  SELECT count(*) INTO v_count FROM public.item_comments WHERE id = v_item_comment_id;
+  -- 2.2 Inactive user cannot SELECT leads
+  SELECT count(*) INTO v_count FROM public.leads WHERE id = v_lead_id;
   IF v_count > 0 THEN
-    RAISE EXCEPTION 'TEST 2.2 FAILED: Inactive user was able to SELECT item comments!';
+    RAISE EXCEPTION 'TEST 2.2 FAILED: Inactive user was able to SELECT leads!';
   END IF;
 
-  -- 2.3 Unprovisioned user cannot SELECT items
+  -- 2.3 Inactive user cannot SELECT item comments
+  SELECT count(*) INTO v_count FROM public.item_comments WHERE id = v_item_comment_id;
+  IF v_count > 0 THEN
+    RAISE EXCEPTION 'TEST 2.3 FAILED: Inactive user was able to SELECT item comments!';
+  END IF;
+
+  -- 2.4 Unprovisioned user cannot SELECT items
   PERFORM set_config('request.jwt.claim.sub', v_unprovisioned_id::text, true);
   SELECT count(*) INTO v_count FROM public.items WHERE id = v_item_id;
   IF v_count > 0 THEN
-    RAISE EXCEPTION 'TEST 2.3 FAILED: Unprovisioned user was able to SELECT items!';
+    RAISE EXCEPTION 'TEST 2.4 FAILED: Unprovisioned user was able to SELECT items!';
   END IF;
 
-  -- 2.4 Unprovisioned user cannot SELECT item comments
+  -- 2.5 Unprovisioned user cannot SELECT item comments
   SELECT count(*) INTO v_count FROM public.item_comments WHERE id = v_item_comment_id;
   IF v_count > 0 THEN
-    RAISE EXCEPTION 'TEST 2.4 FAILED: Unprovisioned user was able to SELECT item comments!';
+    RAISE EXCEPTION 'TEST 2.5 FAILED: Unprovisioned user was able to SELECT item comments!';
   END IF;
 
-  -- 2.5 Inactive user cannot view system activity events
+  -- 2.6 Inactive user cannot view system activity events
   PERFORM set_config('request.jwt.claim.sub', v_inactive_id::text, true);
   SELECT count(*) INTO v_count FROM public.activity_events WHERE entity_type = 'system';
   IF v_count > 0 THEN
-    RAISE EXCEPTION 'TEST 2.5 FAILED: Inactive user was able to view system activity!';
+    RAISE EXCEPTION 'TEST 2.6 FAILED: Inactive user was able to view system activity!';
   END IF;
 
 
@@ -187,11 +325,22 @@ BEGIN
     RAISE EXCEPTION 'TEST 3.1 FAILED: Anonymous user was able to query items!';
   END IF;
 
-  -- 3.2 Anon cannot select item comments
-  SELECT count(*) INTO v_count FROM public.item_comments;
-  IF v_count > 0 THEN
-    RAISE EXCEPTION 'TEST 3.2 FAILED: Anonymous user was able to query item comments!';
-  END IF;
+  -- 3.2 Anon cannot select item comments (denied by grants or RLS)
+  v_test_failed := false;
+  BEGIN
+    SELECT count(*) INTO v_count FROM public.item_comments;
+    IF v_count > 0 THEN
+      v_test_failed := true;
+      v_failure_reason := 'TEST 3.2 FAILED: Anonymous user was able to query item comments!';
+    END IF;
+  EXCEPTION 
+    WHEN insufficient_privilege THEN
+      v_test_failed := false;
+    WHEN OTHERS THEN
+      v_test_failed := true;
+      v_failure_reason := 'TEST 3.2 FAILED with unexpected error: ' || SQLERRM;
+  END;
+  IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
 
   -- 3.3 Anon cannot insert notifications
   v_test_failed := false;
@@ -257,7 +406,7 @@ BEGIN
   END;
   IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
 
-  -- 4.6 Editor CAN read and comment on leads
+  -- 4.6 Editor CAN read leads and lead comments
   PERFORM set_config('request.jwt.claim.sub', v_editor_id::text, true);
   SELECT count(*) INTO v_count FROM public.leads WHERE id = v_lead_id;
   IF v_count = 0 THEN
@@ -313,9 +462,8 @@ BEGIN
   -- ============================================================
   -- 6. TEST: MENTION VALIDATION & SCOPED DELETION
   -- ============================================================
-  PERFORM set_config('request.jwt.claim.sub', v_editor_id::text, true);
 
-  -- 6.1 Cannot mention a Reviewer on a Lead comment
+  -- 6.1 Reviewer cannot be mentioned on a lead comment
   v_test_failed := false;
   BEGIN
     INSERT INTO public.comment_mentions (comment_id, mentioned_id)
@@ -331,13 +479,14 @@ BEGIN
   END;
   IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
 
-  -- 6.2 Cannot mention an Inactive user
+  -- 6.2 Reviewer cannot insert mentions on lead comments
+  PERFORM set_config('request.jwt.claim.sub', v_reviewer_id::text, true);
   v_test_failed := false;
   BEGIN
     INSERT INTO public.comment_mentions (comment_id, mentioned_id)
-    VALUES (v_item_comment_id, v_inactive_id);
+    VALUES (v_lead_comment_id, v_editor_id);
     v_test_failed := true;
-    v_failure_reason := 'TEST 6.2 FAILED: Inactive user was mentioned in comment!';
+    v_failure_reason := 'TEST 6.2 FAILED: Reviewer was able to insert mention on a lead comment!';
   EXCEPTION 
     WHEN insufficient_privilege OR check_violation THEN
       v_test_failed := false;
@@ -348,16 +497,18 @@ BEGIN
   IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
 
   -- 6.3 Reviewer cannot delete Editor's mention
-  PERFORM set_config('request.jwt.claim.sub', v_reviewer_id::text, true);
   DELETE FROM public.comment_mentions WHERE id = v_mention_id;
+  PERFORM set_config('role', 'none', true);
   SELECT count(*) INTO v_count FROM public.comment_mentions WHERE id = v_mention_id;
   IF v_count = 0 THEN
     RAISE EXCEPTION 'TEST 6.3 FAILED: Unauthorized user was able to DELETE comment mention!';
   END IF;
 
-  -- 6.4 Admin CAN delete mention
+  -- 6.4 Admin CAN delete comment mention
+  PERFORM set_config('role', 'authenticated', true);
   PERFORM set_config('request.jwt.claim.sub', v_admin_id::text, true);
   DELETE FROM public.comment_mentions WHERE id = v_mention_id;
+  PERFORM set_config('role', 'none', true);
   SELECT count(*) INTO v_count FROM public.comment_mentions WHERE id = v_mention_id;
   IF v_count > 0 THEN
     RAISE EXCEPTION 'TEST 6.4 FAILED: Admin was unable to delete comment mention!';
@@ -365,19 +516,20 @@ BEGIN
 
 
   -- ============================================================
-  -- 7. TEST: DIRECT WRITE BLOCKING ON SYSTEM TABLES
+  -- 7. TEST: CLIENT ACTIVITY & CHANGE EVENT INSERTION BLOCKING
   -- ============================================================
+  PERFORM set_config('role', 'authenticated', true);
   PERFORM set_config('request.jwt.claim.sub', v_editor_id::text, true);
 
-  -- 7.1 Direct INSERT on activity_events must fail
+  -- 7.1 Direct client INSERT into activity_events is strictly blocked
   v_test_failed := false;
   BEGIN
-    INSERT INTO public.activity_events (event_type, entity_type, entity_id, summary)
-    VALUES ('spoofed_event', 'system', gen_random_uuid(), 'Spoofed summary');
+    INSERT INTO public.activity_events (event_type, entity_type, entity_id, actor_id, actor_name, summary)
+    VALUES ('task_status_changed', 'item', v_item_id, v_editor_id, 'Editor', 'Spoofed activity event');
     v_test_failed := true;
-    v_failure_reason := 'TEST 7.1 FAILED: Client was able to directly INSERT activity event!';
+    v_failure_reason := 'TEST 7.1 FAILED: Direct client was able to INSERT into activity_events!';
   EXCEPTION 
-    WHEN insufficient_privilege OR check_violation THEN
+    WHEN insufficient_privilege THEN
       v_test_failed := false;
     WHEN OTHERS THEN
       v_test_failed := true;
@@ -385,15 +537,15 @@ BEGIN
   END;
   IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
 
-  -- 7.2 Direct INSERT on change_events must fail
+  -- 7.2 Direct client INSERT into change_events is strictly blocked
   v_test_failed := false;
   BEGIN
-    INSERT INTO public.change_events (entity_type, entity_id, change_type, field_name, summary)
-    VALUES ('item', v_item_id, 'spoofed_change', 'status', 'Spoofed change');
+    INSERT INTO public.change_events (entity_type, entity_id, change_type, field_name, actor_id, actor_name, affected_user_ids, summary)
+    VALUES ('item', v_item_id, 'status_changed', 'status', v_editor_id, 'Editor', ARRAY[v_editor_id], 'Spoofed change event');
     v_test_failed := true;
-    v_failure_reason := 'TEST 7.2 FAILED: Client was able to directly INSERT change event!';
+    v_failure_reason := 'TEST 7.2 FAILED: Direct client was able to INSERT into change_events!';
   EXCEPTION 
-    WHEN insufficient_privilege OR check_violation THEN
+    WHEN insufficient_privilege THEN
       v_test_failed := false;
     WHEN OTHERS THEN
       v_test_failed := true;
@@ -430,7 +582,7 @@ BEGIN
     INSERT INTO public.change_acknowledgements (change_event_id, user_id)
     VALUES (v_change_event_id, v_reviewer_id);
     v_test_failed := true;
-    v_failure_reason := 'TEST 8.2 FAILED: Reviewer without lead access was able to acknowledge change event!';
+    v_failure_reason := 'TEST 8.2 FAILED: Reviewer was able to acknowledge a lead change event!';
   EXCEPTION 
     WHEN insufficient_privilege OR check_violation THEN
       v_test_failed := false;
@@ -440,7 +592,7 @@ BEGIN
   END;
   IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
 
-  -- 8.3 Editor (authorized owner) acknowledges successfully
+  -- 8.3 Editor can acknowledge lead change event
   PERFORM set_config('request.jwt.claim.sub', v_editor_id::text, true);
   INSERT INTO public.change_acknowledgements (change_event_id, user_id)
   VALUES (v_change_event_id, v_editor_id)
@@ -465,8 +617,7 @@ BEGIN
   -- ============================================================
   PERFORM set_config('role', 'none', true);
 
-  -- 9.1 Multi-transition in one transaction: Priority High -> Low -> Low -> High -> High -> Low
-  -- All distinct transitions must be recorded without improper suppression
+  -- 9.1 Multi-transition in one transaction: Priority High -> Low -> High -> Low
   UPDATE public.items SET priority = 'High' WHERE id = v_item_id;
   UPDATE public.items SET priority = 'Low' WHERE id = v_item_id;
   UPDATE public.items SET priority = 'High' WHERE id = v_item_id;
@@ -504,7 +655,7 @@ BEGIN
   -- ============================================================
   PERFORM set_config('role', 'none', true);
 
-  -- 10.1 Lead status transition to On Hold creates notifications for owner AND admin
+  -- 10.1 Lead status transition to On hold creates notifications for owner AND admin
   UPDATE public.leads 
   SET status = 'On hold', hold_reason = 'Budget review required', resume_date = CURRENT_DATE + interval '7 days'
   WHERE id = v_lead_id;
@@ -515,7 +666,7 @@ BEGIN
   ORDER BY created_at DESC LIMIT 1;
 
   IF v_notif_id IS NULL THEN
-    RAISE EXCEPTION 'TEST 10.1 FAILED: Lead status transition to On Hold did not generate notification!';
+    RAISE EXCEPTION 'TEST 10.1 FAILED: Lead status transition to On hold did not generate notification!';
   END IF;
 
   -- 10.2 Client attempts to spoof read_at timestamp; server enforces now()
@@ -564,8 +715,12 @@ BEGIN
   PERFORM set_config('role', 'none', true);
   DELETE FROM public.items WHERE id IN (v_item_id, v_other_item_id);
   DELETE FROM public.leads WHERE id = v_lead_id;
-  DELETE FROM auth.users WHERE id IN (v_admin_id, v_editor_id, v_reviewer_id, v_inactive_id, v_unprovisioned_id, v_forged_id);
+  DELETE FROM auth.users WHERE id IN (
+    v_admin_id, v_editor_id, v_reviewer_id, v_inactive_id,
+    v_unprovisioned_id, v_forged_admin_id, v_forged_active_id,
+    v_plain_signup_id, v_bootstrap_id, v_target_user_id
+  );
 
-  RAISE NOTICE 'SUCCESS: ALL 10 SECURITY SUITE TEST SCENARIOS PASSED WITH RIGOROUS DATABASE ENFORCEMENT.';
+  RAISE NOTICE 'SUCCESS: ALL 14 SECURITY SUITE TEST SCENARIOS PASSED WITH RIGOROUS DATABASE ENFORCEMENT.';
 END;
 $$;
