@@ -158,3 +158,151 @@ Before editing any migration for Sections 1–5:
      - **Option A (Runbook-only / Non-blocking DDL):** Keep DDL applying cleanly, immediately followed by Step 3 owner activation SQL in a maintenance window (no DDL abort, avoids partial-migration blockage with Supabase GitHub auto-deploy).
      - **Option B (Migration `END` Assertion Guard):** Add a `DO $$` check aborting if `NOT EXISTS (SELECT 1 FROM public.profiles WHERE role = 'admin' AND is_active = true)` — **Note:** incompatible with headless Supabase GitHub auto-deploy unless an admin was pre-activated or activated out-of-band first, because the transaction would always roll back on a fresh DB!
      - **Option C (Pre-existing `is_active` Guard / Notice only):** Raise a loud `RAISE WARNING` when 0 active admins exist, alerting the operator without breaking automated pipelines, paired with manual Step 3 SQL.
+
+---
+
+## Section 2 — Metadata-Driven Realtime Publication & Rollback
+
+### Design Implemented
+- `supabase/migrations/20261125000000_collaboration_system.sql` creates `public._phase1_realtime_baseline` (`table_name TEXT PRIMARY KEY`, `was_published BOOLEAN`, `added_by_p1 BOOLEAN`, `recorded_at TIMESTAMPTZ`), enables + forces RLS, and revokes all privileges from `PUBLIC`, `anon`, and `authenticated`.
+- At first application, it inspects `pg_publication` (`puballtables`) and `pg_publication_tables`, adding only tables not already published (unless `supabase_realtime` is absent or `FOR ALL TABLES`) and recording `(was_published, added_by_p1)` using `INSERT ... ON CONFLICT (table_name) DO NOTHING` so re-application never overwrites first-apply state.
+- `supabase/rollbacks/20261125000000_collaboration_system_rollback.sql` aborts publication edits safely if `_phase1_realtime_baseline` is missing/empty (`RAISE NOTICE`), handles `FOR ALL TABLES` without error, drops **only** tables where `added_by_p1 = true`, and drops `public._phase1_realtime_baseline`.
+
+### Test Results (`db-suite-run.txt`)
+- **Baseline `(a)` (derived from `init.sql`, empty `supabase_realtime`):** 6 tables added (`item_comments`, `comment_mentions`, `activity_events`, `change_events`, `change_acknowledgements`, `notifications`); Checkpoint B restored `supabase_realtime` to `0` tables (`100%` match) and dropped `_phase1_realtime_baseline`.
+- **Baseline `(b)` (`item_comments` pre-published + applied twice + rolled back):** `item_comments` remained `(was_published=true, added_by_p1=false)` across double apply; rollback removed only the 5 Phase 1 tables and preserved `item_comments`.
+- **Baseline `(c)` (`item_comments` unpublished + applied twice + rolled back):** All 6 tables removed; `item_comments` remained unpublished.
+- **Missing Metadata Record:** Dropping `_phase1_realtime_baseline` before rollback left all `6` published tables untouched without error.
+- **`FOR ALL TABLES` Publication:** Both apply (`added_by_p1=false`) and rollback succeeded with zero errors.
+
+---
+
+## Section 3 — Trusted Maintenance Roles Allowlist
+
+- **Shipped Function:** `public.trusted_maintenance_roles()` in `20261125000001_security_hardening.sql` returns `ARRAY['postgres', 'supabase_admin']::TEXT[]` (`IMMUTABLE`, `SET search_path = public, pg_temp`, `REVOKE ALL FROM PUBLIC`, `GRANT EXECUTE TO authenticated, service_role`). Explicitly documented as **expected Supabase roles, UNVERIFIED until executed on live Supabase staging**.
+- **Static Check:** Verified `collabSql` and `hardeningSql` contain **zero** occurrences of `neondb_owner`.
+- **Unknown Role Rejection:** With the shipped allowlist, the harness's `neondb_owner` DBA session (`role = none`, `auth.uid() IS NULL`) was **DENIED** modifying `profiles.role` / `profiles.is_active` (`Anonymous or unauthenticated requests cannot modify user roles or activation status.`).
+- **Test-Only Override:** Harness logged `⚠ [TEST-ONLY OVERRIDE]` before temporarily overriding `public.trusted_maintenance_roles()` for Lakebase DBA verification (`ADV 19.6`), then restored the shipped definition before Checkpoint A (`trusted_maintenance_roles()` cleanly dropped by `20261125000001_security_hardening_rollback.sql`).
+
+---
+
+## Section 4 — Source-Substituted Mutation Testing (8 / 8 Caught)
+
+All 8 mutations were constructed via **exact-once text substitution** (`occurrences === 1`) against the unmodified SQL source files, preceded by an unmutated **control run** on identical state, asserted against a **specific named error tag (`MUT_ERR:<ID>`)**, restored to unmodified source, and verified via **PostgreSQL catalog SHA-256 hash equality**:
+
+| # | Mutation ID | Target Mutated on Real Source | Control Result | Specific Assertion Caught | Restored Hash (Prefix) |
+|---|---|---|---|---|---|
+| 1 | `REQ_14_COMMENT_SELECT` | `"comments: select scoped"` `USING (...)` -> `USING (true)` | Passed | `MUT_ERR:REQ_14_COMMENT_SELECT` | `1a60da65975c...` (Match) |
+| 2 | `REQ_15_LEAD_SELECT` | `"leads: select for admin/editor"` adds `'reviewer'` | Passed | `MUT_ERR:REQ_15_LEAD_SELECT` | `84d6ab60da3c...` (Match) |
+| 3 | `REQ_18_COMMENT_IMMUTABILITY` | `protect_comment_immutability()` `item_id` check bypassed (`own comment`) | Passed | `MUT_ERR:REQ_18_COMMENT_IMMUTABILITY` | `2bc42bd88ef1...` (Match) |
+| 4 | `REQ_15_LEAD_MENTION_ROLE` | `"mentions: insert scoped"` allows `'reviewer'` on leads | Passed | `MUT_ERR:REQ_15_LEAD_MENTION_ROLE` | `f447d6a292ad...` (Match) |
+| 5 | `REQ_18_NOTIF_TIMESTAMP` | `protect_notification_fields()` uses `COALESCE(NEW.read_at, now())` (`own notif`) | Passed | `MUT_ERR:REQ_18_NOTIF_TIMESTAMP` | `0c594c675946...` (Match) |
+| 6 | `REQ_9C_DEMORGAN_GUARD` | `protect_profile_privileges()` inverted to `IS DISTINCT FROM` (`own row`) | Passed | `MUT_ERR:REQ_9C_DEMORGAN_GUARD` | `a6eb55acbf83...` (Match) |
+| 7 | `SEC_ALLOWLIST_AUTHENTICATED` | `trusted_maintenance_roles()` widened with `'authenticated'` (`own row`) | Passed | `MUT_ERR:SEC_ALLOWLIST_AUTHENTICATED` | `2f45e9fd617b...` (Match) |
+| 8 | `RT_HARDCODED_ROLLBACK` | Hardcoded 6-table Realtime drop list in rollback | Passed | `MUT_ERR:RT_HARDCODED_ROLLBACK` | `dd60446d5423...` (Match) |
+
+---
+
+## Section 5 — Per-Transaction Context Capture (`tests.context_samples`)
+
+Each context ran in its **own isolated transaction**, inserted `tests.inspect_trigger_context()` into `tests.context_samples`, and was read via `SELECT sample_name, ctx FROM tests.context_samples ORDER BY sample_name`:
+
+```json
+[
+  {
+    "sample_name": "1_dba_neondb_owner",
+    "ctx": {
+      "auth_uid": null,
+      "jwt_claims": null,
+      "current_user": "neondb_owner",
+      "session_user": "neondb_owner",
+      "jwt_claim_role": null,
+      "effective_role_guc": "none"
+    }
+  },
+  {
+    "sample_name": "2_authenticated_owner",
+    "ctx": {
+      "auth_uid": "11111111-1111-1111-1111-111111111111",
+      "jwt_claims": null,
+      "current_user": "neondb_owner",
+      "session_user": "neondb_owner",
+      "jwt_claim_role": "authenticated",
+      "effective_role_guc": "authenticated"
+    }
+  },
+  {
+    "sample_name": "3_authenticated_forged_guc",
+    "ctx": {
+      "auth_uid": "22222222-2222-2222-2222-222222222222",
+      "jwt_claims": "{\"role\":\"service_role\"}",
+      "current_user": "neondb_owner",
+      "session_user": "neondb_owner",
+      "jwt_claim_role": "service_role",
+      "effective_role_guc": "authenticated"
+    }
+  },
+  {
+    "sample_name": "4_service_role",
+    "ctx": {
+      "auth_uid": null,
+      "jwt_claims": null,
+      "current_user": "neondb_owner",
+      "session_user": "neondb_owner",
+      "jwt_claim_role": "service_role",
+      "effective_role_guc": "service_role"
+    }
+  },
+  {
+    "sample_name": "5_anon",
+    "ctx": {
+      "auth_uid": null,
+      "jwt_claims": null,
+      "current_user": "neondb_owner",
+      "session_user": "neondb_owner",
+      "jwt_claim_role": "anon",
+      "effective_role_guc": "anon"
+    }
+  },
+  {
+    "sample_name": "6_bare_authenticator",
+    "ctx": {
+      "auth_uid": null,
+      "jwt_claims": null,
+      "current_user": "neondb_owner",
+      "session_user": "neondb_owner",
+      "jwt_claim_role": null,
+      "effective_role_guc": "authenticator"
+    }
+  }
+]
+```
+
+- **Local PostgREST `authenticator` Limitation:** `SET LOCAL SESSION AUTHORIZATION authenticator` was denied (`permission denied to set session authorization "authenticator"`) because Lakebase Postgres connects as non-superuser `neondb_owner`. Therefore, authentic PostgREST `session_user = authenticator` -> `SET ROLE` switching remains **UNVERIFIED / BLOCKED** locally (alongside Docker/Supabase CLI unavailability).
+
+---
+
+## Sections 7 & 8 — Execution Audit Trail, Artifacts & Diffs
+
+### Fail-Closed Guard Matrix Verification
+- **(a) Normal path (column absent, 5 profiles present):** Aborted cleanly (`ABORTED (Fail-Closed Guard): public.profiles has rows but zero active admin accounts.`) and rolled back transaction (`is_active` remained absent).
+- **(b) Pre-add + 3-user synthetic activation (Steps 2–3):** `20261125000000` succeeded; `3 true` and `2 false` preserved.
+- **(c) Re-application:** Succeeded; preserved `100%` of mixed states.
+- **(d) Empty database (`0` rows):** Succeeded cleanly and rolled back cleanly.
+
+### Command Execution Audit Trail (Including Failed Runs & Fixes)
+1. `node tests/db/run-db-suite.mjs` (commit `68fec1d`, Project `flat-sky-80596738`) — **EXIT CODE 1**: Failed in Step 10 rollback fixture setup because shipped `trusted_maintenance_roles()` blocked `neondb_owner` on `ON CONFLICT DO UPDATE`. *Fix (`480ea7e`):* Provision profile fixtures under `SET LOCAL ROLE service_role`.
+2. `node tests/db/run-db-suite.mjs` (commit `480ea7e`, Project `gentle-hall-49565053`) — **EXIT CODE 1**: Failed in Step 10b (`RT-(b)`) because the Realtime matrix ran right after Checkpoint B before the 5 new tables were re-created. *Fix (`a3b9e28`):* Run Realtime matrix after Step 12 re-application.
+3. `node tests/db/run-db-suite.mjs` (commit `a3b9e28`, Project `lucky-paper-10438311`) — **EXIT CODE 1**: Failed in `M1` because `(true OR is_member()) AND EXISTS (... items ...)` was still gated by `items` RLS (`is_member()`). *Fix (`483dc92`):* Mutate `comments: select scoped` `USING (...)` expression to `USING (true)`.
+4. `node tests/db/run-db-suite.mjs` (commit `483dc92`, Project `dawn-dew-26254724`) — **EXIT CODE 1**: Failed on `M5` (`REQ_18_NOTIF_TIMESTAMP`) because `control` run left `read = true` on `Mut Notif`, causing mutated run to hit `ELSE NEW.read_at := OLD.read_at`. *Fix (`3f70088`):* Execute `cleanupSql` right after control run before applying mutation.
+5. `node tests/db/run-db-suite.mjs` (commit `3f70088`, Project `round-haze-77431745`) — **EXIT CODE 1**: Failed on `M6` control run because `INSERT INTO public.profiles ... ON CONFLICT DO UPDATE` omitted `full_name = EXCLUDED.full_name`, leaving `Mut Editor` with email as `full_name` and `v_ed = NULL`. *Fix (`d710ab9`):* Update `full_name` on conflict and assert `v_ed IS NOT NULL` in `M6`/`M7`.
+6. `node tests/db/run-db-suite.mjs` (commit `d710ab9`, Project `bitter-cake-38726771`) — **EXIT CODE 0 (PASSED)**: Full pass across empty DB guard, normal path abort, Steps 2–3 apply, allowlist negative/positive checks, activation preservation, per-tx context sampling, 18-req security suite + conflict + adversarial matrix, Checkpoint A (`14` tables, `11` functions, `9` triggers, `6` realtime), Checkpoint B (`8` tables, `3` functions, `2` triggers, `0` realtime, 3 item comments + 2 archived lead comments with forced RLS), Realtime matrix, atomic mismatch abort, post-rollback reapply, and `8/8` source-substituted mutations with SHA-256 restore checks. Raw log: [`docs/verification-logs/db-suite-run.txt`](verification-logs/db-suite-run.txt).
+7. `node scratch/test-lead-status-transitions.mjs` — **EXIT CODE 0 (PASSED)**: All 4 CRM lead status transition checks passed.
+8. `npm run build` (`tsc --noEmit && vite build`) — **EXIT CODE 0 (PASSED)**: 86 modules compiled cleanly (`dist/assets/index-CxbP3Is2.js`, `585.42 kB`).
+9. `docker --version` / `supabase --version` — **EXIT CODE 1 (BLOCKED)**: Docker Desktop and Supabase CLI are unavailable on this host; local `supabase start` (real PostgREST `authenticator`, GoTrue, Realtime WebSocket server) is **BLOCKED**.
+
+### Diffs & Raw Logs Index
+- Raw Section 6 logs: [`docs/verification-logs/section6-migration-history.txt`](verification-logs/section6-migration-history.txt)
+- Raw DB test suite output: [`docs/verification-logs/db-suite-run.txt`](verification-logs/db-suite-run.txt)
+- Raw CRM lead transition & Vite build logs: [`docs/verification-logs/frontend-regression-build.txt`](verification-logs/frontend-regression-build.txt)
+- Cumulative Addendum SQL & harness diffs (`git diff 28b8dfe..HEAD`): [`docs/verification-logs/phase1-addendum-diffs.txt`](verification-logs/phase1-addendum-diffs.txt)
