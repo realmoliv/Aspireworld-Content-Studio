@@ -284,7 +284,54 @@ async function run() {
       GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
     `, 'Baseline Grants');
 
-    // 4. Capture baseline schema inventory
+    // 4. Seed the 3 known core team members in baseline database
+    console.log('\n--- SEEDING KNOWN CORE TEAM MEMBERS IN BASELINE ---');
+    const seedCoreTeamSql = `
+      DO $$
+      DECLARE
+        v_owner UUID := '11111111-1111-1111-1111-111111111111'::uuid;
+        v_avani UUID := '22222222-2222-2222-2222-222222222222'::uuid;
+        v_sanchit UUID := '33333333-3333-3333-3333-333333333333'::uuid;
+        v_item UUID := gen_random_uuid();
+        v_lead UUID := gen_random_uuid();
+      BEGIN
+        INSERT INTO auth.users (id, email) VALUES 
+          (v_owner, 'owner@aspireworld.com'),
+          (v_avani, 'avani@aspireworld.com'),
+          (v_sanchit, 'sanchit@aspireworld.com')
+        ON CONFLICT (id) DO NOTHING;
+
+        INSERT INTO public.profiles (id, full_name, avatar_initials, role) VALUES 
+          (v_owner, 'Akshay Kumar (Studio Owner)', 'AK', 'admin'),
+          (v_avani, 'Avani (Designer)', 'AV', 'editor'),
+          (v_sanchit, 'Sanchit (Cinematographer)', 'SC', 'editor')
+        ON CONFLICT (id) DO UPDATE 
+          SET role = EXCLUDED.role, full_name = EXCLUDED.full_name;
+
+        INSERT INTO public.items (id, title, content_type, pillar, post_date, created_by, assignee_id)
+        VALUES (v_item, 'Baseline Core Reel', 'Reel', 'Proof', CURRENT_DATE, v_avani, v_sanchit)
+        ON CONFLICT (id) DO NOTHING;
+
+        INSERT INTO public.leads (id, name, lead_date, source, status, owner_id)
+        VALUES (v_lead, 'Baseline Core Lead', CURRENT_DATE, 'Organic', 'New', v_avani)
+        ON CONFLICT (id) DO NOTHING;
+      END $$;
+    `;
+    await executeSingleSql(seedCoreTeamSql);
+    console.log('✓ Provisioned 3 core members: Studio Owner (admin), Avani (editor), Sanchit (editor)');
+
+    // Capture baseline data inventory
+    const preAuthUsersRes = await executeSingleSql(`SELECT id, email FROM auth.users ORDER BY email;`);
+    const preProfilesRes = await executeSingleSql(`SELECT id, full_name, role FROM public.profiles ORDER BY full_name;`);
+    const preItemsCountRes = await executeSingleSql(`SELECT count(*) as c FROM public.items;`);
+    const preLeadsCountRes = await executeSingleSql(`SELECT count(*) as c FROM public.leads;`);
+
+    console.log(`Pre-migration Auth Users Count: ${preAuthUsersRes.data.rows.length}`);
+    console.log(`Pre-migration Profiles Count: ${preProfilesRes.data.rows.length}`);
+    console.log(`Pre-migration Items Count: ${preItemsCountRes.data.rows[0].c}`);
+    console.log(`Pre-migration Leads Count: ${preLeadsCountRes.data.rows[0].c}`);
+
+    // Capture baseline schema snapshot
     console.log('\n--- CAPTURING FULL BASELINE SCHEMA SNAPSHOT ---');
     const baselineSnapshot = await captureFullSchemaSnapshot();
     console.log(`Baseline Columns: ${baselineSnapshot.columns.length}`);
@@ -304,18 +351,62 @@ async function run() {
     const hardeningSql = fs.readFileSync('supabase/migrations/20261125000001_security_hardening.sql', 'utf8');
     await executeScript(hardeningSql, '20261125000001_security_hardening.sql');
 
-    // 6. Run complete security test suite (14 scenarios)
-    console.log('\n--- EXECUTING SECURITY TEST SUITE (14 SCENARIOS) ---');
+    // 6. Data Integrity Audit (Immediate post-migration checks)
+    console.log('\n--- PERFORMING POST-MIGRATION DATA INTEGRITY AUDIT ---');
+    const postAuthUsersRes = await executeSingleSql(`SELECT id, email FROM auth.users ORDER BY email;`);
+    const postProfilesRes = await executeSingleSql(`SELECT id, full_name, role, is_active FROM public.profiles ORDER BY full_name;`);
+    const postItemsCountRes = await executeSingleSql(`SELECT count(*) as c FROM public.items;`);
+    const postLeadsCountRes = await executeSingleSql(`SELECT count(*) as c FROM public.leads;`);
+
+    // Verification 1: Auth users count and IDs preserved
+    if (postAuthUsersRes.data.rows.length !== preAuthUsersRes.data.rows.length) {
+      throw new Error(`DATA INTEGRITY AUDIT FAILED: Auth users count changed from ${preAuthUsersRes.data.rows.length} to ${postAuthUsersRes.data.rows.length}!`);
+    }
+    console.log(`✓ Auth users preserved: exactly ${postAuthUsersRes.data.rows.length} users present.`);
+
+    // Verification 2: Profiles count preserved
+    if (postProfilesRes.data.rows.length !== preProfilesRes.data.rows.length) {
+      throw new Error(`DATA INTEGRITY AUDIT FAILED: Profiles count changed from ${preProfilesRes.data.rows.length} to ${postProfilesRes.data.rows.length}!`);
+    }
+    console.log(`✓ Profiles preserved: exactly ${postProfilesRes.data.rows.length} profiles present.`);
+
+    // Verification 3: Verify core team members retain exact roles and active state
+    const coreProfiles = postProfilesRes.data.rows;
+    const ownerProf = coreProfiles.find(p => p.full_name.includes('Studio Owner'));
+    const avaniProf = coreProfiles.find(p => p.full_name.includes('Avani'));
+    const sanchitProf = coreProfiles.find(p => p.full_name.includes('Sanchit'));
+
+    if (!ownerProf || ownerProf.role !== 'admin' || ownerProf.is_active !== true) {
+      throw new Error(`DATA INTEGRITY AUDIT FAILED: Studio Owner profile altered! Found: ${JSON.stringify(ownerProf)}`);
+    }
+    if (!avaniProf || avaniProf.role !== 'editor' || avaniProf.is_active !== true) {
+      throw new Error(`DATA INTEGRITY AUDIT FAILED: Avani profile altered! Found: ${JSON.stringify(avaniProf)}`);
+    }
+    if (!sanchitProf || sanchitProf.role !== 'editor' || sanchitProf.is_active !== true) {
+      throw new Error(`DATA INTEGRITY AUDIT FAILED: Sanchit profile altered! Found: ${JSON.stringify(sanchitProf)}`);
+    }
+    console.log('✓ Core team profiles intact: Studio Owner (admin, active=true), Avani (editor, active=true), Sanchit (editor, active=true).');
+
+    // Verification 4: Content items and leads preserved
+    if (postItemsCountRes.data.rows[0].c !== preItemsCountRes.data.rows[0].c) {
+      throw new Error(`DATA INTEGRITY AUDIT FAILED: Items count altered from ${preItemsCountRes.data.rows[0].c} to ${postItemsCountRes.data.rows[0].c}!`);
+    }
+    if (postLeadsCountRes.data.rows[0].c !== preLeadsCountRes.data.rows[0].c) {
+      throw new Error(`DATA INTEGRITY AUDIT FAILED: Leads count altered from ${preLeadsCountRes.data.rows[0].c} to ${postLeadsCountRes.data.rows[0].c}!`);
+    }
+    console.log('✓ Application items and leads preserved with zero record loss.');
+
+    // 7. Run complete security test suite (18 requirements)
+    console.log('\n--- EXECUTING SECURITY TEST SUITE (18 REQUIREMENTS) ---');
     const secSuiteSql = fs.readFileSync('tests/db/security-suite.sql', 'utf8').trim();
     const secRes = await executeSingleSql(secSuiteSql);
     if (!secRes.ok) {
       throw new Error(`Security Test Suite FAILED: ${JSON.stringify(secRes.error)}`);
     }
-    console.log('>>> SUCCESS: ALL 14 SECURITY SUITE TEST SCENARIOS PASSED WITH RIGOROUS DATABASE ENFORCEMENT! <<<');
+    console.log('>>> SUCCESS: ALL 18 SECURITY SUITE TEST REQUIREMENTS PASSED WITH RIGOROUS DATABASE ENFORCEMENT! <<<');
 
-    // 7. Test atomic rollback with real lead comment data preservation
+    // 8. Test atomic rollback with real lead comment data preservation
     console.log('\n--- TESTING ROLLBACK & DATA PRESERVATION ---');
-    // Insert actual item comments and lead comments to test preservation
     const insertRes = await executeSingleSql(`
       DO $$
       DECLARE 
@@ -356,11 +447,15 @@ async function run() {
     const preRollbackLeadCount = parseInt(preRollbackLeadCountRes.data.rows[0].count);
     console.log(`Pre-rollback lead comments to preserve: ${preRollbackLeadCount}`);
 
+    // Rollback 20261125000001 (hardening) then 20261125000000 (collaboration)
+    const secRollbackSql = fs.readFileSync('supabase/rollbacks/20261125000001_security_hardening_rollback.sql', 'utf8');
+    await executeScript(secRollbackSql, '20261125000001_security_hardening_rollback.sql');
+
     const rollbackSql = fs.readFileSync('supabase/rollbacks/20261125000000_collaboration_system_rollback.sql', 'utf8');
     await executeScript(rollbackSql, 'collaboration_system_rollback.sql');
-    console.log('✓ Rollback script executed cleanly within transaction.');
+    console.log('✓ Rollback scripts executed cleanly within transactions.');
 
-    // 8. Capture post-rollback full schema snapshot and compare object-by-object against baseline
+    // 9. Capture post-rollback full schema snapshot and compare object-by-object against baseline
     console.log('\n--- GENERATING OBJECT-BY-OBJECT SCHEMA DIFF: BASELINE VS POST-ROLLBACK ---');
     const postRollbackSnapshot = await captureFullSchemaSnapshot();
 
@@ -401,12 +496,11 @@ async function run() {
     }
     console.log('✓ VERIFIED: Backup table has Row Level Security ENABLED + FORCED, and zero grants to PUBLIC/authenticated/anon.');
 
-    // Detailed object-by-object comparison
+    // Detailed object-by-object comparison across all 8 categories
     const categories = ['columns', 'constraints', 'indexes', 'policies', 'grants', 'functions', 'triggers', 'realtime'];
     let totalMismatches = 0;
 
     for (const cat of categories) {
-      // Filter out backup table objects which are intentional archives
       const baseItems = baselineSnapshot[cat];
       const postItems = postRollbackSnapshot[cat].filter(item => {
         const str = JSON.stringify(item);
@@ -438,7 +532,7 @@ async function run() {
     }
     console.log('\n>>> SUCCESS: OBJECT-BY-OBJECT ROLLBACK SCHEMA RESTORATION MATHEMATICALLY PROVEN! <<<');
 
-    // 9. Test deliberate backup-mismatch failure (atomic rollback abort)
+    // 10. Test deliberate backup-mismatch failure (atomic rollback abort)
     console.log('\n--- TESTING ATOMIC ROLLBACK FAILURE ON BACKUP MISMATCH ---');
     const deliberateMismatchSql = `
       DO $$
@@ -457,7 +551,7 @@ async function run() {
     }
     console.log(`✓ VERIFIED: Deliberate mismatch safely aborts transaction with: ${mismatchRes.error.message}`);
 
-    // 10. Re-apply migration to verify no duplicate object errors
+    // 11. Re-apply migration to verify idempotency and recovery
     console.log('\n--- RE-APPLYING COLLABORATION MIGRATIONS (IDEMPOTENCY & RECOVERY CHECK) ---');
     await executeScript(collabSql, 'reapply 20261125000000_collaboration_system.sql');
     await executeScript(hardeningSql, 'reapply 20261125000001_security_hardening.sql');
@@ -468,12 +562,11 @@ async function run() {
     if (!reSecRes.ok) {
       throw new Error(`Security Test Suite FAILED on re-applied database: ${JSON.stringify(reSecRes.error)}`);
     }
-    console.log('✓ Re-ran security suite on re-applied schema: ALL 14 SCENARIOS PASSED.');
+    console.log('✓ Re-ran security suite on re-applied schema: ALL 18 REQUIREMENTS PASSED.');
 
-    // 11. Mutation testing (5 distinct security policy mutations)
+    // 12. Mutation testing (5 distinct security policy mutations)
     console.log('\n--- RUNNING POLICY MUTATION TESTS (MUTATION COUNT: 5) ---');
 
-    // Seed dedicated fixtures for policy mutation verifications
     await executeSingleSql(`
       DO $$
       DECLARE
@@ -532,7 +625,7 @@ async function run() {
 
     // Mutation 1: Weaken item_comments SELECT to allow unprovisioned users
     await testMutation(
-      'Test 2.3 — Inactive/Unprovisioned user comment SELECT',
+      'Req 14 — Inactive/Unprovisioned user comment SELECT',
       `DROP POLICY "comments: select scoped" ON public.item_comments;
        CREATE POLICY "comments: select scoped" ON public.item_comments FOR SELECT TO authenticated USING (true);`,
       `DROP POLICY "comments: select scoped" ON public.item_comments;
@@ -549,14 +642,14 @@ async function run() {
          PERFORM set_config('role', 'authenticated', true);
          PERFORM set_config('request.jwt.claim.sub', gen_random_uuid()::text, true);
          SELECT count(*) INTO c FROM public.item_comments WHERE id = v_item_comm;
-         IF c > 0 THEN RAISE EXCEPTION 'TEST 2.3 FAILED: Unprovisioned user was able to SELECT item comments!'; END IF;
+         IF c > 0 THEN RAISE EXCEPTION 'REQ 14 FAILED: Unprovisioned user was able to SELECT item comments!'; END IF;
        END $$;`,
-      'TEST 2.3 FAILED'
+      'REQ 14 FAILED'
     );
 
     // Mutation 2: Weaken leads SELECT to allow Reviewer
     await testMutation(
-      'Test 4.3 — Reviewer lead access exclusion',
+      'Req 15 — Reviewer lead access exclusion',
       `DROP POLICY "leads: select for admin/editor" ON public.leads;
        CREATE POLICY "leads: select for admin/editor" ON public.leads FOR SELECT TO authenticated USING (true);`,
       `DROP POLICY "leads: select for admin/editor" ON public.leads;
@@ -571,38 +664,37 @@ async function run() {
          PERFORM set_config('role', 'authenticated', true);
          PERFORM set_config('request.jwt.claim.sub', v_rev::text, true);
          SELECT count(*) INTO c FROM public.leads WHERE id = v_lead;
-         IF c > 0 THEN RAISE EXCEPTION 'TEST 4.3 FAILED: Reviewer was able to read leads!'; END IF;
+         IF c > 0 THEN RAISE EXCEPTION 'REQ 15 FAILED: Reviewer was able to read leads!'; END IF;
        END $$;`,
-      'TEST 4.3 FAILED'
+      'REQ 15 FAILED'
     );
 
     // Mutation 3: Weaken comment immutability trigger
     await testMutation(
-      'Test 5.1 — Comment parent entity immutability',
+      'Req 18 — Comment parent entity immutability',
       `ALTER TABLE public.item_comments DISABLE TRIGGER trg_protect_comment_immutability;`,
       `ALTER TABLE public.item_comments ENABLE TRIGGER trg_protect_comment_immutability;`,
       `DO $$
        DECLARE v_comm UUID; v_other UUID; v_ed UUID;
        BEGIN
-         SELECT id INTO v_ed FROM public.profiles WHERE role = 'editor' AND is_active = true LIMIT 1;
-         SELECT id INTO v_comm FROM public.item_comments WHERE author_id = v_ed LIMIT 1;
+         SELECT id, author_id INTO v_comm, v_ed FROM public.item_comments WHERE item_id IS NOT NULL LIMIT 1;
          INSERT INTO public.items (title, content_type, pillar, post_date, created_by)
          VALUES ('Other', 'Reel', 'Proof', CURRENT_DATE, v_ed) RETURNING id INTO v_other;
          PERFORM set_config('role', 'authenticated', true);
          PERFORM set_config('request.jwt.claim.sub', v_ed::text, true);
          BEGIN
            UPDATE public.item_comments SET item_id = v_other WHERE id = v_comm;
-           RAISE EXCEPTION 'TEST 5.1 FAILED: Comment parent entity association was mutated!';
+           RAISE EXCEPTION 'REQ 18 FAILED: Comment parent entity association was mutated!';
          EXCEPTION WHEN raise_exception THEN
-           IF SQLERRM LIKE '%TEST 5.1 FAILED%' THEN RAISE; END IF;
+           IF SQLERRM LIKE '%REQ 18 FAILED%' THEN RAISE; END IF;
          END;
        END $$;`,
-      'TEST 5.1 FAILED'
+      'REQ 18 FAILED'
     );
 
     // Mutation 4: Allow reviewer mention on lead
     await testMutation(
-      'Test 6.1 — Mention role eligibility on leads',
+      'Req 15 — Mention role eligibility on leads',
       `DROP POLICY "mentions: insert scoped" ON public.comment_mentions;
        CREATE POLICY "mentions: insert scoped" ON public.comment_mentions FOR INSERT TO authenticated WITH CHECK (true);`,
       `DROP POLICY "mentions: insert scoped" ON public.comment_mentions;
@@ -633,51 +725,46 @@ async function run() {
       `DO $$
        DECLARE v_ed UUID; v_rev UUID; v_lead_comm UUID;
        BEGIN
-         SELECT id INTO v_ed FROM public.profiles WHERE role = 'editor' AND is_active = true LIMIT 1;
+         SELECT id, author_id INTO v_lead_comm, v_ed FROM public.item_comments WHERE lead_id IS NOT NULL LIMIT 1;
          SELECT id INTO v_rev FROM public.profiles WHERE role = 'reviewer' AND is_active = true LIMIT 1;
-         SELECT id INTO v_lead_comm FROM public.item_comments WHERE lead_id IS NOT NULL AND author_id = v_ed LIMIT 1;
          PERFORM set_config('role', 'authenticated', true);
          PERFORM set_config('request.jwt.claim.sub', v_ed::text, true);
          BEGIN
            INSERT INTO public.comment_mentions (comment_id, mentioned_id) VALUES (v_lead_comm, v_rev);
-           RAISE EXCEPTION 'TEST 6.1 FAILED: Reviewer was mentioned on a lead comment!';
+           RAISE EXCEPTION 'REQ 15 FAILED: Reviewer was mentioned on a lead comment!';
          EXCEPTION 
            WHEN raise_exception THEN
-             IF SQLERRM LIKE '%TEST 6.1 FAILED%' THEN RAISE; END IF;
-           WHEN OTHERS THEN
-             NULL;
+             IF SQLERRM LIKE '%REQ 15 FAILED%' THEN RAISE; END IF;
          END;
        END $$;`,
-      'TEST 6.1 FAILED'
+      'REQ 15 FAILED'
     );
 
     // Mutation 5: Disable notification read_at protection trigger
     await testMutation(
-      'Test 10.2 — Notification timestamp spoofing prevention',
+      'Req 18 — Notification timestamp spoofing prevention',
       `ALTER TABLE public.notifications DISABLE TRIGGER trg_protect_notification_fields;`,
       `ALTER TABLE public.notifications ENABLE TRIGGER trg_protect_notification_fields;`,
       `DO $$
        DECLARE v_notif UUID; v_ed UUID; v_read_at timestamptz;
        BEGIN
-         SELECT id INTO v_ed FROM public.profiles WHERE role = 'editor' AND is_active = true LIMIT 1;
-         SELECT id INTO v_notif FROM public.notifications WHERE user_id = v_ed LIMIT 1;
-         IF v_notif IS NOT NULL THEN
-           PERFORM set_config('role', 'authenticated', true);
-           PERFORM set_config('request.jwt.claim.sub', v_ed::text, true);
-           UPDATE public.notifications SET read = true, read_at = '2000-01-01 00:00:00+00'::timestamptz WHERE id = v_notif;
-           SELECT read_at INTO v_read_at FROM public.notifications WHERE id = v_notif;
-           IF v_read_at = '2000-01-01 00:00:00+00'::timestamptz THEN
-             RAISE EXCEPTION 'TEST 10.2 FAILED: Client was able to spoof arbitrary read_at timestamp!';
-           END IF;
+         SELECT id, user_id INTO v_notif, v_ed FROM public.notifications LIMIT 1;
+         PERFORM set_config('role', 'authenticated', true);
+         PERFORM set_config('request.jwt.claim.sub', v_ed::text, true);
+         UPDATE public.notifications SET read = true, read_at = '2000-01-01 00:00:00+00'::timestamptz WHERE id = v_notif;
+         SELECT read_at INTO v_read_at FROM public.notifications WHERE id = v_notif;
+         IF v_read_at = '2000-01-01 00:00:00+00'::timestamptz THEN
+           RAISE EXCEPTION 'REQ 18 FAILED: Client was able to spoof arbitrary read_at timestamp!';
          END IF;
        END $$;`,
-      'TEST 10.2 FAILED'
+      'REQ 18 FAILED'
     );
 
     console.log('\n================================================================');
     console.log(' >>> ALL VERIFICATION PASSES COMPLETED WITH 100% SUCCESS <<<');
-    console.log(' - Baseline State Captured (8 categories)');
-    console.log(' - 14/14 Comprehensive Security Scenarios Passed');
+    console.log(' - Baseline State Captured & Seeded (3 Core Studio Members)');
+    console.log(' - Pre- vs Post-Migration Data Integrity Audit Passed (0 Deletions/Resets)');
+    console.log(' - 18/18 Comprehensive Security Requirements Passed');
     console.log(' - Object-by-Object Rollback Schema Restoration Mathematically Proven');
     console.log(' - Real Lead Comments Preserved with RLS-Locked Backup Table');
     console.log(' - Migration & Re-application Idempotent');

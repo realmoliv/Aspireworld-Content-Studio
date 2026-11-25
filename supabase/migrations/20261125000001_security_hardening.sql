@@ -1,25 +1,17 @@
 -- ============================================================
 -- Aspire World Content Studio — Security Hardening Migration
--- Phase 1 Security Corrections: Safe Profile Activation & Privilege Protection
+-- Phase 1 Security Corrections: In-Place Authorization Hardening & User Preservation
 -- Migration: 20261125000001_security_hardening.sql
 -- ============================================================
 
 -- ************************************************************
--- 1. DEACTIVATE HISTORICAL PROFILES (ZERO BLANKET TRUST)
+-- 1. PRESERVE EXISTING USER ACCOUNTS & PROFILES IN PLACE
 -- ************************************************************
--- Under the baseline init.sql, handle_new_user() defaulted role to 'editor'.
--- To prevent unauthorized legacy accounts or test signups from gaining active
--- access without explicit verification, deactivate all historical profiles.
--- Legitimate team members must be activated through explicit administrative
--- approval or project owner allowlist execution.
-
-UPDATE public.profiles
-SET is_active = false
-WHERE is_active = true;
-
--- Note for Project Owner / Administrator:
--- To activate verified team members, execute the following in the Supabase SQL Editor:
---   UPDATE public.profiles SET is_active = true WHERE id IN ('<verified_team_member_uuid_1>', '<verified_team_member_uuid_2>');
+-- Strict preservation policy:
+-- 1. Zero deletion of Auth users or profiles.
+-- 2. Zero bulk deactivation or resetting of roles/is_active flags.
+-- 3. All existing user UUIDs, roles (Studio Owner: admin, Avani: editor, Sanchit: editor),
+--    and authentication identities remain intact.
 
 
 -- ************************************************************
@@ -98,6 +90,7 @@ GRANT EXECUTE ON FUNCTION public.protect_profile_privileges() TO authenticated, 
 -- ************************************************************
 -- Self-signups MUST always enter as inactive reviewers.
 -- Any user-supplied 'role', 'is_active', or approval metadata is strictly ignored.
+-- If an existing identity is encountered, role and is_active are NEVER overwritten.
 
 CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS TRIGGER AS $$
