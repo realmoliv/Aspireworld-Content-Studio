@@ -747,74 +747,6 @@ async function run() {
     compareSnapshots(baselineSnapshot, postCheckpointBSnapshot, 'CHECKPOINT B (Post-Collaboration-Rollback vs Baseline)', true);
     console.log('>>> CHECKPOINT B PASSED: Baseline tables, columns, defaults, constraints, indexes, policies, grants, functions, triggers, and realtime publication restored 100%!');
 
-    // 10b. SECTION 2 REALTIME BASELINE MATRIX (Baselines b, c, Apply Twice, Missing Metadata, FOR ALL TABLES)
-    console.log('\n--- RUNNING REALTIME ROLLBACK MATRIX (SECTION 2) ---');
-    const rtCreateMetaSql = extractStatement(collabSql, 'CREATE TABLE IF NOT EXISTS public._phase1_realtime_baseline', 'RT-meta-create');
-    const rtApplyBlockSql = extractStatement(collabSql, 'v_puballtables', 'RT-apply-block');
-    const rtRollbackBlockSql = extractStatement(rollbackSql, 'public._phase1_realtime_baseline', 'RT-rollback-block');
-
-    // Scenario (b): Synthetic baseline with item_comments PRE-PUBLISHED + apply twice then roll back
-    await executeScript(`
-      ALTER PUBLICATION supabase_realtime ADD TABLE public.item_comments;
-      ${rtCreateMetaSql};
-      ALTER TABLE public._phase1_realtime_baseline ENABLE ROW LEVEL SECURITY;
-      ALTER TABLE public._phase1_realtime_baseline FORCE ROW LEVEL SECURITY;
-      REVOKE ALL ON TABLE public._phase1_realtime_baseline FROM PUBLIC, anon, authenticated;
-      ${rtApplyBlockSql};
-      ${rtApplyBlockSql};
-    `, 'RT-(b) pre-published item_comments + apply twice');
-    const rtMetaBRes = await executeSingleSql(`SELECT table_name, was_published, added_by_p1 FROM public._phase1_realtime_baseline ORDER BY table_name;`);
-    const itemCommMetaB = rtMetaBRes.data.rows.find(r => r.table_name === 'item_comments');
-    if (!itemCommMetaB || itemCommMetaB.was_published !== true || itemCommMetaB.added_by_p1 !== false) {
-      throw new Error(`RT-(b) DEFECT: Expected item_comments was_published=true, added_by_p1=false after apply twice; got ${JSON.stringify(itemCommMetaB)}`);
-    }
-    await executeScript(`${rtRollbackBlockSql};`, 'RT-(b) rollback');
-    const rtPostBRes = await executeSingleSql(`SELECT tablename FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' ORDER BY tablename;`);
-    if (JSON.stringify(rtPostBRes.data.rows) !== JSON.stringify([{ tablename: 'item_comments' }])) {
-      throw new Error(`RT-(b) DEFECT: Expected only item_comments preserved in publication, got ${JSON.stringify(rtPostBRes.data.rows)}`);
-    }
-    await executeSingleSql(`ALTER PUBLICATION supabase_realtime DROP TABLE public.item_comments;`);
-    console.log('✓ VERIFIED [RT-(b)]: item_comments pre-published + apply twice + rollback preserved item_comments and removed added tables.');
-
-    // Scenario (c): Synthetic baseline with item_comments UNPUBLISHED + apply twice then roll back
-    await executeScript(`
-      ${rtCreateMetaSql};
-      ${rtApplyBlockSql};
-      ${rtApplyBlockSql};
-      ${rtRollbackBlockSql};
-    `, 'RT-(c) item_comments unpublished + apply twice + rollback');
-    const rtPostCRes = await executeSingleSql(`SELECT tablename FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public';`);
-    if (rtPostCRes.data.rows.length !== 0) {
-      throw new Error(`RT-(c) DEFECT: Expected 0 tables in publication after rollback, got ${JSON.stringify(rtPostCRes.data.rows)}`);
-    }
-    console.log('✓ VERIFIED [RT-(c)]: item_comments unpublished + apply twice + rollback removed all 6 tables.');
-
-    // Scenario Missing Metadata: Drop _phase1_realtime_baseline -> rollback must NOT modify publication
-    await executeScript(`
-      ${rtCreateMetaSql};
-      ${rtApplyBlockSql};
-      DROP TABLE public._phase1_realtime_baseline;
-      ${rtRollbackBlockSql};
-    `, 'RT-missing-metadata check');
-    const rtPostMissingRes = await executeSingleSql(`SELECT tablename FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' ORDER BY tablename;`);
-    if (rtPostMissingRes.data.rows.length !== 6) {
-      throw new Error(`RT-missing DEFECT: Expected publication unmodified (6 tables) when metadata missing, got ${rtPostMissingRes.data.rows.length}`);
-    }
-    await executeSingleSql(`ALTER PUBLICATION supabase_realtime DROP TABLE public.item_comments, public.comment_mentions, public.activity_events, public.change_events, public.change_acknowledgements, public.notifications;`);
-    console.log('✓ VERIFIED [RT-Missing-Record]: Missing metadata table left supabase_realtime unmodified.');
-
-    // Scenario FOR ALL TABLES: Publication defined FOR ALL TABLES must succeed cleanly on apply & rollback
-    await executeScript(`
-      DROP PUBLICATION supabase_realtime;
-      CREATE PUBLICATION supabase_realtime FOR ALL TABLES;
-      ${rtCreateMetaSql};
-      ${rtApplyBlockSql};
-      ${rtRollbackBlockSql};
-      DROP PUBLICATION supabase_realtime;
-      CREATE PUBLICATION supabase_realtime;
-    `, 'RT-FOR-ALL-TABLES handling');
-    console.log('✓ VERIFIED [RT-FOR-ALL-TABLES]: supabase_realtime FOR ALL TABLES handled cleanly on apply and rollback.');
-
     // 11. Test deliberate backup-mismatch atomic abort
     console.log('\n--- TESTING ATOMIC ROLLBACK FAILURE ON BACKUP MISMATCH ---');
     const mismatchRes = await executeSingleSql(`
@@ -851,6 +783,89 @@ async function run() {
     if (!reSecRes.ok) throw new Error(`Security suite failed on re-applied schema: ${JSON.stringify(reSecRes.error)}`);
     await executeScript(`${shippedAllowlistStmt};`, 'restore shipped trusted_maintenance_roles() after post-rollback suite');
     console.log('✓ Re-ran full security suite on re-applied schema: ALL REQUIREMENTS PASSED.');
+
+    // 12b. SECTION 2 REALTIME BASELINE MATRIX (Baselines b, c, Apply Twice, Missing Metadata, FOR ALL TABLES)
+    console.log('\n--- RUNNING REALTIME ROLLBACK MATRIX (SECTION 2) ---');
+    const rtCreateMetaSql = extractStatement(collabSql, 'CREATE TABLE IF NOT EXISTS public._phase1_realtime_baseline', 'RT-meta-create');
+    const rtApplyBlockSql = extractStatement(collabSql, 'v_puballtables', 'RT-apply-block');
+    const rtRollbackBlockSql = extractStatement(rollbackSql, 'public._phase1_realtime_baseline', 'RT-rollback-block');
+
+    // Reset publication & metadata cleanly before testing synthetic Realtime scenarios (all 6 tables exist here)
+    await executeScript(`
+      DROP PUBLICATION IF EXISTS supabase_realtime;
+      CREATE PUBLICATION supabase_realtime;
+      DROP TABLE IF EXISTS public._phase1_realtime_baseline;
+    `, 'RT-matrix-clean-slate');
+
+    // Scenario (b): Synthetic baseline with item_comments PRE-PUBLISHED + apply twice then roll back
+    await executeScript(`
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.item_comments;
+      ${rtCreateMetaSql};
+      ALTER TABLE public._phase1_realtime_baseline ENABLE ROW LEVEL SECURITY;
+      ALTER TABLE public._phase1_realtime_baseline FORCE ROW LEVEL SECURITY;
+      REVOKE ALL ON TABLE public._phase1_realtime_baseline FROM PUBLIC, anon, authenticated;
+      ${rtApplyBlockSql};
+      ${rtApplyBlockSql};
+    `, 'RT-(b) pre-published item_comments + apply twice');
+    const rtMetaBRes = await executeSingleSql(`SELECT table_name, was_published, added_by_p1 FROM public._phase1_realtime_baseline ORDER BY table_name;`);
+    const itemCommMetaB = rtMetaBRes.data.rows.find(r => r.table_name === 'item_comments');
+    if (!itemCommMetaB || itemCommMetaB.was_published !== true || itemCommMetaB.added_by_p1 !== false) {
+      throw new Error(`RT-(b) DEFECT: Expected item_comments was_published=true, added_by_p1=false after apply twice; got ${JSON.stringify(itemCommMetaB)}`);
+    }
+    await executeScript(`${rtRollbackBlockSql};`, 'RT-(b) rollback');
+    const rtPostBRes = await executeSingleSql(`SELECT tablename FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' ORDER BY tablename;`);
+    if (JSON.stringify(rtPostBRes.data.rows) !== JSON.stringify([{ tablename: 'item_comments' }])) {
+      throw new Error(`RT-(b) DEFECT: Expected only item_comments preserved in publication, got ${JSON.stringify(rtPostBRes.data.rows)}`);
+    }
+    await executeSingleSql(`ALTER PUBLICATION supabase_realtime DROP TABLE public.item_comments;`);
+    console.log('✓ VERIFIED [RT-(b)]: item_comments pre-published + apply twice + rollback preserved item_comments and removed added tables.');
+
+    // Scenario (c): Synthetic baseline with item_comments UNPUBLISHED + apply twice then roll back
+    await executeScript(`
+      ${rtCreateMetaSql};
+      ALTER TABLE public._phase1_realtime_baseline ENABLE ROW LEVEL SECURITY;
+      ALTER TABLE public._phase1_realtime_baseline FORCE ROW LEVEL SECURITY;
+      REVOKE ALL ON TABLE public._phase1_realtime_baseline FROM PUBLIC, anon, authenticated;
+      ${rtApplyBlockSql};
+      ${rtApplyBlockSql};
+      ${rtRollbackBlockSql};
+    `, 'RT-(c) item_comments unpublished + apply twice + rollback');
+    const rtPostCRes = await executeSingleSql(`SELECT tablename FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public';`);
+    if (rtPostCRes.data.rows.length !== 0) {
+      throw new Error(`RT-(c) DEFECT: Expected 0 tables in publication after rollback, got ${JSON.stringify(rtPostCRes.data.rows)}`);
+    }
+    console.log('✓ VERIFIED [RT-(c)]: item_comments unpublished + apply twice + rollback removed all 6 tables.');
+
+    // Scenario Missing Metadata: Drop _phase1_realtime_baseline -> rollback must NOT modify publication
+    await executeScript(`
+      ${rtCreateMetaSql};
+      ${rtApplyBlockSql};
+      DROP TABLE public._phase1_realtime_baseline;
+      ${rtRollbackBlockSql};
+    `, 'RT-missing-metadata check');
+    const rtPostMissingRes = await executeSingleSql(`SELECT tablename FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' ORDER BY tablename;`);
+    if (rtPostMissingRes.data.rows.length !== 6) {
+      throw new Error(`RT-missing DEFECT: Expected publication unmodified (6 tables) when metadata missing, got ${rtPostMissingRes.data.rows.length}`);
+    }
+    await executeSingleSql(`ALTER PUBLICATION supabase_realtime DROP TABLE public.item_comments, public.comment_mentions, public.activity_events, public.change_events, public.change_acknowledgements, public.notifications;`);
+    console.log('✓ VERIFIED [RT-Missing-Record]: Missing metadata table left supabase_realtime unmodified.');
+
+    // Scenario FOR ALL TABLES: Publication defined FOR ALL TABLES must succeed cleanly on apply & rollback
+    await executeScript(`
+      DROP PUBLICATION supabase_realtime;
+      CREATE PUBLICATION supabase_realtime FOR ALL TABLES;
+      ${rtCreateMetaSql};
+      ${rtApplyBlockSql};
+      ${rtRollbackBlockSql};
+      DROP PUBLICATION supabase_realtime;
+      CREATE PUBLICATION supabase_realtime;
+      ${rtCreateMetaSql};
+      ALTER TABLE public._phase1_realtime_baseline ENABLE ROW LEVEL SECURITY;
+      ALTER TABLE public._phase1_realtime_baseline FORCE ROW LEVEL SECURITY;
+      REVOKE ALL ON TABLE public._phase1_realtime_baseline FROM PUBLIC, anon, authenticated;
+      ${rtApplyBlockSql};
+    `, 'RT-FOR-ALL-TABLES handling + restore Phase 1 publication');
+    console.log('✓ VERIFIED [RT-FOR-ALL-TABLES]: supabase_realtime FOR ALL TABLES handled cleanly on apply and rollback.');
 
     // 13. Source-Substituted Policy, Trigger & Rollback Mutation Tests (8 Vectors)
     console.log('\n--- RUNNING SOURCE-SUBSTITUTED MUTATION TESTS (MUTATION COUNT: 8) ---');
