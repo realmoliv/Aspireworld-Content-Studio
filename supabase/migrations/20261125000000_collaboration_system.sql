@@ -16,6 +16,24 @@
 ALTER TABLE public.profiles 
   ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT false;
 
+-- 1.2 Fail-closed guard (Option B, refined):
+-- Abort cleanly inside this migration's transaction if public.profiles already contains rows
+-- but zero active admin profiles exist (role = 'admin' AND is_active = true).
+-- Empty databases (fresh supabase db reset, CI, new dev setups) pass with 0 rows.
+-- Existing non-empty databases MUST follow Runbook Steps 2-3 (pre-add is_active and activate
+-- verified team members including at least one admin) before this migration runs.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.profiles)
+     AND NOT EXISTS (
+       SELECT 1 FROM public.profiles
+       WHERE role = 'admin' AND is_active = true
+     ) THEN
+    RAISE EXCEPTION 'ABORTED (Fail-Closed Guard): public.profiles has rows but zero active admin accounts (role = ''admin'' AND is_active = true). Run deployment runbook Steps 2-3 before applying 20261125000000_collaboration_system.sql.';
+  END IF;
+END;
+$$;
+
 -- 1.3 Harden user_role(): Returns explicit role only if user has active profile; NULL otherwise
 CREATE OR REPLACE FUNCTION public.user_role()
 RETURNS TEXT AS $$
