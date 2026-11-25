@@ -952,12 +952,26 @@ async function run() {
       console.log(`  ✓ Mutation caught [${id} — ${name}]: failed with ${expectedTag}; restored hash=${restoredHash.slice(0, 12)}... matches.`);
     }
 
-    // M1: comments: select scoped
+    // M1: comments: select scoped (weakened to USING (true) to bypass both membership & item RLS check)
     const origCommentSelect = extractStatement(collabSql, 'CREATE POLICY "comments: select scoped"', 'M1');
     const mutCommentSelect = replaceExactlyOnce(
       origCommentSelect,
-      'public.is_member() AND',
-      '(true OR public.is_member()) AND',
+      `USING (
+    public.is_member() AND
+    (
+      (
+        item_id IS NOT NULL AND 
+        EXISTS (SELECT 1 FROM public.items i WHERE i.id = item_comments.item_id)
+      )
+      OR
+      (
+        lead_id IS NOT NULL AND 
+        public.user_role() IN ('admin', 'editor') AND 
+        EXISTS (SELECT 1 FROM public.leads l WHERE l.id = item_comments.lead_id)
+      )
+    )
+  )`,
+      `USING (true)`,
       'M1'
     );
     await runSourceMutation({
