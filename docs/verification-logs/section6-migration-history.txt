@@ -1,0 +1,78 @@
+=== SECTION 6: MIGRATION HISTORY AUDIT LOG ===
+Date: 2026-11-25T16:07:56+05:30
+Branch: phase1-hardening-staging
+HEAD: 28b8dfe43a02a482d9558df46ce7df31bc032dfb
+
+--- Command 1: git log --all --oneline -- supabase/migrations/20261125000000_collaboration_system.sql ---
+Exit Code: 0
+28b8dfe fix(security): remove blanket activation, fix trigger guard defect, add conflict and dual rollback checkpoint proofs
+abae090 feat(phase1): harden collaboration system migrations, RLS security, and rollback
+
+--- Command 2: git branch -a --contains 28b8dfe43a02a482d9558df46ce7df31bc032dfb ---
+Exit Code: 0
+* phase1-hardening-staging
+
+--- Command 3: git ls-tree -r --name-only main supabase/ ---
+Exit Code: 0
+supabase/migrations/20261114000000_init.sql
+supabase/migrations/20261114000001_storage.sql
+supabase/migrations/20261124170000_lead_tracker_enhancements.sql
+supabase/seed.sql
+
+--- Command 4: git show-ref ---
+Exit Code: 0
+85e815b0229ef5fcaa1c8301d66ab8f6a81f221f refs/heads/feature/phase-2-storage-uploads
+f9d33fe5ee73638344fd23708de75871185e4144 refs/heads/feature/phase-3-routing-refactor
+fbe109193b92705d56f382f98b86196417a3c803 refs/heads/main
+28b8dfe43a02a482d9558df46ce7df31bc032dfb refs/heads/phase1-hardening-staging
+85e815b0229ef5fcaa1c8301d66ab8f6a81f221f refs/remotes/origin/feature/phase-2-storage-uploads
+f9d33fe5ee73638344fd23708de75871185e4144 refs/remotes/origin/feature/phase-3-routing-refactor
+fbe109193b92705d56f382f98b86196417a3c803 refs/remotes/origin/main
+ca8baed0b5b25e81da78971fce5ebd0034e22eb9 refs/tags/AW-CS-V1
+85e815b0229ef5fcaa1c8301d66ab8f6a81f221f refs/tags/AW-CS-V2
+f9d33fe5ee73638344fd23708de75871185e4144 refs/tags/AW-CS-V3
+
+--- Command 5: git diff main..origin/main --stat ---
+Exit Code: 0
+(no diff)
+
+--- Command 6: git diff abae090..28b8dfe -- supabase/migrations/20261125000000_collaboration_system.sql ---
+Exit Code: 0
+diff --git a/supabase/migrations/20261125000000_collaboration_system.sql b/supabase/migrations/20261125000000_collaboration_system.sql
+index 1e84497..8203966 100644
+--- a/supabase/migrations/20261125000000_collaboration_system.sql
++++ b/supabase/migrations/20261125000000_collaboration_system.sql
+@@ -9,15 +9,13 @@
+ -- 1. HARDEN WORKSPACE MEMBERSHIP: profiles.is_active & HELPER FUNCTIONS
+ -- ************************************************************
+ 
+--- 1.1 Add approval/active flag on public.profiles (default false for self-signups)
++-- 1.1 Add approval/active flag on public.profiles (default false for self-signups and unverified accounts)
++-- NOTE: No blanket backfill UPDATE is executed here. Existing profiles default to is_active = false
++-- until an authorized owner/DBA explicitly activates verified studio members. If is_active already
++-- exists (e.g., on reapplication), every existing is_active value is preserved untouched.
+ ALTER TABLE public.profiles 
+   ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT false;
+ 
+--- 1.2 Backfill existing workspace profiles to active so legitimate members keep access
+-UPDATE public.profiles 
+-SET is_active = true 
+-WHERE is_active = false;
+-
+ -- 1.3 Harden user_role(): Returns explicit role only if user has active profile; NULL otherwise
+ CREATE OR REPLACE FUNCTION public.user_role()
+ RETURNS TEXT AS $$
+
+--- Command 7: Get-ChildItem -Force supabase\.temp ---
+Exit Code: 0
+cli-latest (Length: 0 bytes)
+
+--- Command 8: Test-Path .github ---
+Exit Code: 0
+False
+
+--- Command 9: docker --version ---
+Exit Code: 1 (CommandNotFoundException: 'docker' is not recognized)
+
+--- Command 10: supabase --version ---
+Exit Code: 1 (CommandNotFoundException: 'supabase' is not recognized)
