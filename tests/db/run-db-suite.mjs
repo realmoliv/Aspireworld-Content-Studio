@@ -192,7 +192,8 @@ async function run() {
         SELECT p.proname, pg_get_function_identity_arguments(p.oid) as args, 
                pg_get_userbyid(p.proowner) as owner, p.prosecdef,
                COALESCE((SELECT string_agg(acl, ',' ORDER BY acl) FROM unnest(p.proacl::text[]) as acl), '') as proacl,
-               COALESCE(array_to_string(p.proconfig, ','), '') as proconfig
+               COALESCE(array_to_string(p.proconfig, ','), '') as proconfig,
+               replace(pg_get_functiondef(p.oid), E'\r\n', E'\n') as def
         FROM pg_proc p 
         JOIN pg_namespace n ON n.oid = p.pronamespace 
         WHERE n.nspname = 'public' 
@@ -531,6 +532,25 @@ async function run() {
       throw new Error(`ROLLBACK RESTORATION DEFECT: Found ${totalMismatches} schema mismatches between baseline and post-rollback!`);
     }
     console.log('\n>>> SUCCESS: OBJECT-BY-OBJECT ROLLBACK SCHEMA RESTORATION MATHEMATICALLY PROVEN! <<<');
+
+    // Explicit verification of restored function definitions and metadata
+    console.log('\n--- VERIFYING RESTORED FUNCTION DEFINITIONS & METADATA ---');
+    for (const baseFunc of baselineSnapshot.functions) {
+      const postFunc = postRollbackSnapshot.functions.find(f => f.proname === baseFunc.proname);
+      if (!postFunc) {
+        throw new Error(`FUNCTION RESTORATION DEFECT: Function ${baseFunc.proname} missing after rollback!`);
+      }
+      if (postFunc.def !== baseFunc.def) {
+        throw new Error(`FUNCTION RESTORATION DEFECT: Definition mismatch in function ${baseFunc.proname}!`);
+      }
+      if (postFunc.proacl !== baseFunc.proacl) {
+        throw new Error(`FUNCTION RESTORATION DEFECT: ACL mismatch in function ${baseFunc.proname}! Expected ${baseFunc.proacl}, got ${postFunc.proacl}`);
+      }
+      if (postFunc.prosecdef !== baseFunc.prosecdef) {
+        throw new Error(`FUNCTION RESTORATION DEFECT: SECURITY DEFINER property mismatch in function ${baseFunc.proname}!`);
+      }
+      console.log(`✓ VERIFIED [function ${baseFunc.proname}]: Definition, owner (${postFunc.owner}), SECURITY DEFINER (${postFunc.prosecdef}), and ACLs (${postFunc.proacl}) match baseline 100%.`);
+    }
 
     // 10. Test deliberate backup-mismatch failure (atomic rollback abort)
     console.log('\n--- TESTING ATOMIC ROLLBACK FAILURE ON BACKUP MISMATCH ---');

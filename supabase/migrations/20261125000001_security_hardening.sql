@@ -17,61 +17,69 @@
 -- ************************************************************
 -- 2. HARDEN TRIGGER: protect_profile_privileges
 -- ************************************************************
--- Differentiates execution contexts without naive NULL-UID checks or blind current_user bypasses:
--- 1. Direct database administration (SQL Editor, migrations, psql, DBA session):
---    Identified by absence of PostgREST JWT claims and connecting session_user is not a client role.
--- 2. Service-role backend requests (Edge Functions, internal admin API):
---    Identified by verified service_role claim.
--- 3. Client requests through PostgREST:
---    Anonymous requests (anon role or NULL auth.uid()) are strictly rejected.
---    Authenticated callers must report public.user_role() = 'admin'.
---    Self-promotions and self-activations by non-admins are aborted.
+-- Redesigned around trusted execution context rather than client-modifiable custom session settings:
+-- 1. Direct database administration context (SQL Editor, migrations, psql, DBA session):
+--    Identified by database superuser/owner session_user AND absence of assumed client roles.
+-- 2. Genuine service-role backend requests (Edge Functions, internal admin API):
+--    Identified by effective PostgreSQL role 'service_role' (kernel-enforced; cannot be assumed
+--    by unprivileged client roles).
+-- 3. Untrusted client requests through PostgREST (authenticated or anonymous):
+--    Anonymous requests are strictly rejected.
+--    Authenticated callers (role = 'authenticated') MUST report public.user_role() = 'admin'.
+--    Client-forged custom settings (e.g. setting request.jwt.claim.role = 'service_role')
+--    are strictly ignored whenever the caller's active role is 'authenticated' or auth.uid() is present.
 
 CREATE OR REPLACE FUNCTION public.protect_profile_privileges()
 RETURNS TRIGGER AS $$
 DECLARE
-  v_jwt_role TEXT;
   v_effective_role TEXT;
+  v_jwt_role TEXT;
 BEGIN
   -- Only validate if privileged columns (role or is_active) are being modified
   IF (OLD.role IS NOT DISTINCT FROM NEW.role) AND (OLD.is_active IS NOT DISTINCT FROM NEW.is_active) THEN
     RETURN NEW;
   END IF;
 
-  -- Read JWT role set by PostgREST authenticator
+  -- 1. Read effective PostgreSQL engine role (kernel-enforced via SET ROLE)
+  v_effective_role := NULLIF(current_setting('role', true), '');
+
+  -- 2. Read custom JWT claim role set by PostgREST
   v_jwt_role := NULLIF(COALESCE(
     current_setting('request.jwt.claim.role', true),
     (NULLIF(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role')
   ), '');
 
-  -- Read effective PostgreSQL role if explicitly set (e.g. SET LOCAL ROLE anon / authenticated)
-  v_effective_role := NULLIF(current_setting('role', true), '');
-
-  -- 1. Direct database administration context (SQL Editor, migrations, psql, DBA session)
-  -- Characterized by absence of PostgREST JWT claims AND connecting session_user is not a client role
-  IF v_jwt_role IS NULL AND (v_effective_role IS NULL OR v_effective_role IN ('none', 'postgres', session_user)) THEN
-    IF session_user NOT IN ('anon', 'authenticated') THEN
-      RETURN NEW;
-    END IF;
-  END IF;
-
-  -- 2. Service-role backend request from Supabase backend (e.g. Edge Functions)
-  IF v_jwt_role = 'service_role' OR v_effective_role = 'service_role' THEN
+  -- 3. Direct DBA context (psql, SQL Editor, migrations):
+  -- Connecting session_user is the database owner/superuser (not a client role),
+  -- and no client role has been assumed.
+  IF session_user NOT IN ('anon', 'authenticated') AND 
+     (v_effective_role IS NULL OR v_effective_role IN ('none', session_user, 'postgres', 'neondb_owner', 'supabase_admin')) AND
+     (v_jwt_role IS NULL OR v_jwt_role = '') THEN
     RETURN NEW;
   END IF;
 
-  -- 3. Client request through PostgREST (authenticated or anonymous)
-  -- Anonymous requests are strictly rejected
-  IF v_jwt_role = 'anon' OR v_effective_role = 'anon' OR auth.uid() IS NULL THEN
+  -- 4. Genuine service-role backend context:
+  -- Must be running with effective PostgreSQL role 'service_role'.
+  -- An ordinary client running as 'authenticated' or 'anon' cannot forge this because PostgreSQL
+  -- restricts SET ROLE service_role to authorized roles.
+  IF v_effective_role = 'service_role' AND session_user NOT IN ('anon', 'authenticated') THEN
+    RETURN NEW;
+  END IF;
+
+  -- 5. Untrusted / Client contexts:
+  -- Any request running under 'anon' or with NULL auth.uid() is strictly rejected.
+  IF v_effective_role = 'anon' OR v_jwt_role = 'anon' OR session_user = 'anon' OR auth.uid() IS NULL THEN
     RAISE EXCEPTION 'Anonymous or unauthenticated requests cannot modify user roles or activation status.';
   END IF;
 
-  -- Authenticated client callers MUST be active workspace administrators
+  -- 6. Authenticated client context:
+  -- If running as 'authenticated', client-forged custom claims claiming to be 'service_role' are untrusted.
+  -- The user MUST be an active workspace administrator.
   IF public.user_role() = 'admin' THEN
     RETURN NEW;
   END IF;
 
-  -- All other callers (ordinary members attempting self-promotion or self-activation) are rejected
+  -- All other callers (ordinary members attempting self-promotion, self-activation, or cross-user edits) are rejected
   RAISE EXCEPTION 'Only workspace administrators can modify user roles or activation status.';
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;

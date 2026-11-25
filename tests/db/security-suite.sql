@@ -3,11 +3,12 @@
 -- File: tests/db/security-suite.sql
 -- Executes with genuine PostgreSQL RLS enforcement, roles & JWT simulation
 -- Covers all 18 Phase 1 Security, User Preservation, and Authorization Rules
+-- Plus explicit Adversarial Privilege-Bypass & Custom Session Setting Tampering Tests
 -- ============================================================
 
 DO $$
 DECLARE
-  -- 1. Known Team Members (Core Studio Members)
+  -- 1. Known Team Members (Core Studio Members - Synthetic Test Fixtures)
   v_admin_id         UUID := gen_random_uuid(); -- Studio Owner (Akshay Kumar)
   v_avani_id         UUID := gen_random_uuid(); -- Avani (Designer, Editor)
   v_sanchit_id       UUID := gen_random_uuid(); -- Sanchit (Cinematographer, Editor)
@@ -458,6 +459,136 @@ BEGIN
 
 
   -- ============================================================
+  -- 19. ADVERSARIAL PRIVILEGE-BYPASS ATTEMPTS & TAMPERING TESTS
+  -- ============================================================
+
+  -- 19.1 Adversarial attempt: Authenticated user forges request.jwt.claim.role = 'service_role'
+  -- Target: Self-promotion by Avani (editor) on own profile (passes RLS USING, tests trigger directly)
+  PERFORM set_config('role', 'authenticated', true);
+  PERFORM set_config('request.jwt.claim.sub', v_avani_id::text, true);
+  PERFORM set_config('request.jwt.claim.role', 'service_role', true); -- FORGED CUSTOM GUC
+
+  v_test_failed := false;
+  BEGIN
+    UPDATE public.profiles SET role = 'admin' WHERE id = v_avani_id;
+    v_test_failed := true;
+    v_failure_reason := 'ADV 19.1 FAILED: Authenticated user bypassed trigger by setting request.jwt.claim.role = service_role!';
+  EXCEPTION 
+    WHEN raise_exception OR insufficient_privilege THEN
+      v_test_failed := false;
+    WHEN OTHERS THEN
+      v_test_failed := true;
+      v_failure_reason := 'ADV 19.1 FAILED with unexpected error: ' || SQLERRM;
+  END;
+  IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
+
+  -- 19.2 Adversarial attempt: Authenticated user forges request.jwt.claims JSON with role=service_role
+  -- Target: Self-promotion by Avani on own profile (passes RLS USING, tests trigger directly)
+  PERFORM set_config('request.jwt.claims', '{"role": "service_role", "sub": "' || v_avani_id::text || '"}'::text, true);
+
+  v_test_failed := false;
+  BEGIN
+    UPDATE public.profiles SET role = 'admin' WHERE id = v_avani_id;
+    v_test_failed := true;
+    v_failure_reason := 'ADV 19.2 FAILED: Authenticated user bypassed trigger by forging request.jwt.claims JSON!';
+  EXCEPTION 
+    WHEN raise_exception OR insufficient_privilege THEN
+      v_test_failed := false;
+    WHEN OTHERS THEN
+      v_test_failed := true;
+      v_failure_reason := 'ADV 19.2 FAILED with unexpected error: ' || SQLERRM;
+  END;
+  IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
+
+  -- 19.3 Adversarial attempt: Cross-user role modification with forged service_role claim
+  PERFORM set_config('request.jwt.claim.role', 'service_role', true);
+  PERFORM set_config('request.jwt.claims', '{"role": "service_role", "sub": "' || v_avani_id::text || '"}'::text, true);
+
+  v_test_failed := false;
+  BEGIN
+    UPDATE public.profiles SET role = 'admin' WHERE id = v_target_user_id;
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    IF v_count > 0 THEN
+      v_test_failed := true;
+      v_failure_reason := 'ADV 19.3 FAILED: Authenticated user modified another user role using forged service_role claim!';
+    END IF;
+  EXCEPTION 
+    WHEN raise_exception OR insufficient_privilege THEN
+      v_test_failed := false;
+    WHEN OTHERS THEN
+      v_test_failed := true;
+      v_failure_reason := 'ADV 19.3 FAILED with unexpected error: ' || SQLERRM;
+  END;
+  IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
+
+  SELECT role INTO v_role_val FROM public.profiles WHERE id = v_target_user_id;
+  IF v_role_val = 'admin' THEN
+    RAISE EXCEPTION 'ADV 19.3 FAILED: Target user role was elevated by non-admin with forged claim!';
+  END IF;
+
+  -- 19.4 Adversarial attempt: Inactive user forges service_role claim to self-activate
+  PERFORM set_config('request.jwt.claim.sub', v_inactive_id::text, true);
+  PERFORM set_config('request.jwt.claim.role', 'service_role', true);
+
+  v_test_failed := false;
+  BEGIN
+    UPDATE public.profiles SET is_active = true WHERE id = v_inactive_id;
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    IF v_count > 0 THEN
+      v_test_failed := true;
+      v_failure_reason := 'ADV 19.4 FAILED: Inactive user self-activated by forging service_role claim!';
+    END IF;
+  EXCEPTION 
+    WHEN raise_exception OR insufficient_privilege THEN
+      v_test_failed := false;
+    WHEN OTHERS THEN
+      v_test_failed := true;
+      v_failure_reason := 'ADV 19.4 FAILED with unexpected error: ' || SQLERRM;
+  END;
+  IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
+
+  SELECT is_active INTO v_active_val FROM public.profiles WHERE id = v_inactive_id;
+  IF v_active_val = true THEN
+    RAISE EXCEPTION 'ADV 19.4 FAILED: Inactive user is active after forged attempt!';
+  END IF;
+
+  -- 19.5 Adversarial attempt: Authenticated user clears request.jwt.claim.sub (empty UID) to mimic DBA
+  PERFORM set_config('role', 'authenticated', true);
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  PERFORM set_config('request.jwt.claim.role', '', true);
+  PERFORM set_config('request.jwt.claims', '', true);
+
+  v_test_failed := false;
+  BEGIN
+    UPDATE public.profiles SET role = 'admin' WHERE id = v_target_user_id;
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    IF v_count > 0 THEN
+      v_test_failed := true;
+      v_failure_reason := 'ADV 19.5 FAILED: Client modified profile by clearing UID while running under authenticated role!';
+    END IF;
+  EXCEPTION 
+    WHEN raise_exception OR insufficient_privilege THEN
+      v_test_failed := false;
+    WHEN OTHERS THEN
+      v_test_failed := true;
+      v_failure_reason := 'ADV 19.5 FAILED with unexpected error: ' || SQLERRM;
+  END;
+  IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
+
+  -- 19.6 Direct DBA execution: Genuine psql / SQL Editor session (session_user = database owner, role = none)
+  PERFORM set_config('role', 'none', true);
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  PERFORM set_config('request.jwt.claim.role', '', true);
+  PERFORM set_config('request.jwt.claims', '', true);
+
+  UPDATE public.profiles SET full_name = 'DBA Verified Update' WHERE id = v_target_user_id;
+  SELECT full_name INTO v_role_val FROM public.profiles WHERE id = v_target_user_id;
+  IF v_role_val <> 'DBA Verified Update' THEN
+    RAISE EXCEPTION 'ADV 19.6 FAILED: Direct DBA session was improperly blocked from updating profile!';
+  END IF;
+
+
+  -- ============================================================
   -- CLEANUP (Session Owner Context)
   -- ============================================================
   PERFORM set_config('role', 'none', true);
@@ -469,6 +600,6 @@ BEGIN
     v_forged_active_id, v_plain_signup_id, v_bootstrap_id, v_target_user_id
   );
 
-  RAISE NOTICE 'SUCCESS: ALL 18 SECURITY SUITE TEST REQUIREMENTS PASSED WITH RIGOROUS DATABASE ENFORCEMENT.';
+  RAISE NOTICE 'SUCCESS: ALL 18 SECURITY SUITE REQUIREMENTS + ADVERSARIAL BYPASS TESTS PASSED WITH RIGOROUS ENFORCEMENT.';
 END;
 $$;

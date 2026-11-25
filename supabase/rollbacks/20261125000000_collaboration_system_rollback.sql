@@ -196,7 +196,10 @@ DECLARE
   _full_name TEXT;
   _initials  TEXT;
 BEGIN
+  -- Derive full_name from metadata or fall back to email
   _full_name := COALESCE(NEW.raw_user_meta_data->>'full_name', NEW.email);
+
+  -- Build initials: first letter of each word, uppercased, max 2 chars
   _initials := UPPER(LEFT(
     ARRAY_TO_STRING(
       ARRAY(
