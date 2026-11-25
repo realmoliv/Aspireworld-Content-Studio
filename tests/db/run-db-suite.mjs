@@ -923,6 +923,7 @@ async function run() {
       if (!controlRes.ok) {
         throw new Error(`CONTROL RUN FAILED for [${id} — ${name}]: unmutated assertion threw ${JSON.stringify(controlRes.error)}`);
       }
+      if (cleanupSql) await executeScript(cleanupSql, `control-cleanup: ${id}`);
       console.log(`  ✓ Control passed [${id}] (hash=${origHash.slice(0, 12)}...)`);
 
       // 2. Apply exact-once source-substituted mutation
