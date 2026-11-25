@@ -15,12 +15,23 @@
 
 
 -- ************************************************************
--- 2. HARDEN TRIGGER: protect_profile_privileges
+-- 2. TRUSTED MAINTENANCE ROLE ALLOWLIST & protect_profile_privileges
 -- ************************************************************
+-- Expected Supabase maintenance roles for direct DBA sessions (psql, SQL Editor, migrations).
+-- UNVERIFIED: 'postgres' and 'supabase_admin' are expected Supabase roles and remain
+-- unverified against live Supabase staging until executed there.
+CREATE OR REPLACE FUNCTION public.trusted_maintenance_roles()
+RETURNS TEXT[] AS $$
+  SELECT ARRAY['postgres', 'supabase_admin']::TEXT[];
+$$ LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp;
+
+REVOKE ALL ON FUNCTION public.trusted_maintenance_roles() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.trusted_maintenance_roles() TO authenticated, service_role;
+
 -- Redesigned around kernel-enforced execution context rather than client-modifiable custom session settings:
 -- 1. Direct database administration context (SQL Editor, migrations, psql, DBA session):
---    Identified by database superuser/owner session_user (excluding anon, authenticated,
---    authenticator, and service_role) AND absence of assumed client roles or JWT claims.
+--    Identified by session_user membership in public.trusted_maintenance_roles() (excluding anon,
+--    authenticated, authenticator, and service_role) AND absence of assumed client roles or JWT claims.
 -- 2. Genuine service-role backend requests (Edge Functions, internal Admin API):
 --    Intended policy: Authorized to modify profile roles/activation ONLY when running under
 --    kernel-enforced PostgreSQL role 'service_role' (cannot be assumed via SET ROLE by client roles).
@@ -52,10 +63,12 @@ BEGIN
   ), '');
 
   -- 3. Direct DBA context (psql, SQL Editor, migrations):
-  -- Connecting session_user is the database owner/superuser (never a client or PostgREST proxy role),
-  -- and no client role or PostgREST JWT claim is present.
-  IF session_user NOT IN ('anon', 'authenticated', 'authenticator', 'service_role') AND
-     (v_effective_role IS NULL OR v_effective_role IN ('none', session_user, 'postgres', 'neondb_owner', 'supabase_admin')) AND
+  -- Connecting session_user must be explicitly listed in public.trusted_maintenance_roles()
+  -- (never anon, authenticated, authenticator, service_role, or unrecognized roles),
+  -- with no assumed client role and no PostgREST JWT claim present.
+  IF session_user = ANY(public.trusted_maintenance_roles()) AND
+     session_user NOT IN ('anon', 'authenticated', 'authenticator', 'service_role') AND
+     (v_effective_role IS NULL OR v_effective_role IN ('none', session_user) OR v_effective_role = ANY(public.trusted_maintenance_roles())) AND
      (v_jwt_role IS NULL OR v_jwt_role = '') THEN
     RETURN NEW;
   END IF;

@@ -30,7 +30,10 @@ REVOKE ALL ON FUNCTION public.protect_profile_privileges() FROM authenticated, s
 GRANT ALL ON FUNCTION public.protect_profile_privileges() TO PUBLIC;
 GRANT ALL ON FUNCTION public.protect_profile_privileges() TO service_role;
 
--- 3. Restore trigger definition
+-- 3. Drop trusted_maintenance_roles() added by security hardening
+DROP FUNCTION IF EXISTS public.trusted_maintenance_roles();
+
+-- 4. Restore trigger definition
 DROP TRIGGER IF EXISTS trg_protect_profile_privileges ON public.profiles;
 CREATE TRIGGER trg_protect_profile_privileges
   BEFORE UPDATE ON public.profiles
