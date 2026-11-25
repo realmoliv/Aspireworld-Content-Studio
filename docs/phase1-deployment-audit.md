@@ -69,15 +69,19 @@ END $$;
 
 - **Fail-Closed Guard Enforcement:** Section 1.2 of `20261125000000_collaboration_system.sql` acts as the transactional enforcement of Step 3: if `public.profiles` has `>= 1` row and `0` rows have `role = 'admin' AND is_active = true`, the migration raises an exception and rolls back cleanly inside its own transaction. Note that the guard verifies that at least one active `admin` exists (preventing total admin lockout), not whether the other two team profiles are active.
 
-### Step 4 — DB-First Ordering & Deployment Synchronization (`README.md`, `vercel.json`, GitHub Integration)
+### Step 4 — DB-First Ordering & Two-Merge Frontend Deployment Guard (`README.md`, `vercel.json`, GitHub Integration)
 - **Repository Configuration Inspected:**
   - `README.md`: States `supabase/migrations/` are auto-deployed via the **Supabase GitHub integration** and the Vite frontend is hosted on **Vercel** (`realmoliv/Aspireworld-Content-Studio`).
   - `vercel.json`: Contains only the SPA fallback rewrite (`/(.*) -> /index.html`); no Vercel build-ignore script or custom deploy gate is defined in the repository.
   - `.github/`: Absent (`Test-Path .github` = `False`). No GitHub Actions workflows exist in source control.
-- **What Remains Unknown:** External dashboard configuration on Vercel (auto-deploy branch, production branch override, deploy hooks, whether auto-deploy is paused) and Supabase Dashboard GitHub integration settings (linked branch, staging vs production mapping, manual vs automatic sync) cannot be observed from local files.
-- **Enforcing DB-First Ordering (Mandatory):** Merging a PR/branch into `main` can trigger Supabase DB migration and Vercel frontend build **concurrently**, risking a race where newly deployed frontend code hits a database before migrations finish. Enforce DB-first order using one of two procedures:
-  1. **Recommended:** Pause Vercel automatic Git deployments (Vercel Project Settings -> Git -> Ignored Build Step or pause auto-deploy) *before* executing Steps 2–3 and merging migrations; apply & verify DB migrations on the target Supabase project first, verify schema/health, then unpause/trigger the Vercel deploy.
-  2. **Alternative:** Execute Steps 2–3 and apply `20261125000000` + `20261125000001` manually to the verified Supabase project during a maintenance window *before* merging to `main` (note: record versions in `supabase_migrations.schema_migrations` if applying via CLI, or use `supabase db push` on that branch first).
+- **Owner-to-Confirm External Settings (Not Observable Locally):**
+  - **Supabase Dashboard -> Integrations -> GitHub (Owner-to-Confirm):** Confirm the exact watched **branch** (staging vs `main`), **migration directory** setting (expected `supabase/migrations`), and whether push-triggered auto-deploy is active before merging.
+  - **Vercel Project Settings -> Git (Owner-to-Confirm):** Confirm the linked Git branch and temporarily **pause automatic deployments** before Merge 1.
+- **Frontend Lockout Hazard if Unordered:** Merging migrations and frontend together into a watched branch triggers Supabase DB migration and Vercel frontend build **concurrently**. Because the updated frontend (`useAuth.ts`) gates app access on `profile?.is_active`, if `20261125000000` aborts (e.g., at the fail-closed guard) or lags behind Vercel, every user—including the Studio owner—will be locked out with `"approval pending"`.
+- **Mandatory Two-Merge Deployment Guard:**
+  1. **Merge 1 — Migrations Only (Vercel Paused or Frontend Excluded):** Confirm Steps 0–3 on the target non-production/target Supabase database (backup, target ref check, inventory, `is_active` pre-add + explicit 3-UUID activation). Pause Vercel automatic Git deployments (or exclude frontend changes from the merge), then merge **only** the `supabase/migrations/` changes. Verify both migrations succeeded in `supabase_migrations.schema_migrations` and verify active team database access before continuing.
+  2. **Merge 2 — Frontend Deployment:** Only after database access and migrations are verified on the target environment, merge the frontend changes and unpause/trigger the Vercel build.
+  - *(Maintenance-window alternative if using manual SQL/CLI first: execute Steps 0–3 and apply `20261125000000` + `20261125000001` cleanly with Vercel paused, verify owner/team login against the migrated schema, then proceed with Merge 2.)*
 
 ### Normal Path Hazard & Guard Options Analysis
 - **Lockout Hazard on Normal Path:** Without Steps 2–3, running `ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT false;` sets every pre-existing profile to `is_active = false`. Because `public.user_role()` and `public.is_member()` require `is_active = true`, all users—including admins—would be locked out of the application.

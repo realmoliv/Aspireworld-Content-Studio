@@ -114,13 +114,23 @@ pnpm run preview
 
 ## Deployment to Vercel
 
+### Two-Merge DB-First Deployment Guard (Mandatory)
+
+Frontend updates (`useAuth.ts`) enforce `profile?.is_active`. If the frontend deploys while a database migration aborts or lags behind, all users see an `"approval pending"` lockout. Follow this two-merge sequence:
+
+1. **Owner-to-Confirm Integration Settings:** Before merging, check **Supabase Dashboard -> Integrations -> GitHub** to confirm the watched **branch** and **directory** (`supabase/migrations`) configuration, and pause automatic deployments in Vercel Project Settings -> Git.
+2. **Merge 1 — Migrations Only:** With Vercel paused (or frontend files excluded), apply/merge `supabase/migrations/` only (after running any required pre-migration SQL activation steps from `docs/phase1-deployment-audit.md`). Verify migrations applied and existing team access works.
+3. **Merge 2 — Frontend:** After database access is verified, merge/deploy the frontend changes and unpause Vercel automatic builds.
+
+### Vercel Setup
+
 1. Push your code to your GitHub repository.
 2. In [Vercel](https://vercel.com/new), select **Import Project** and pick `realmoliv/Aspireworld-Content-Studio`.
 3. Framework Preset: **Vite** (automatically detected).
 4. Add Environment Variables:
    - `VITE_SUPABASE_URL`
    - `VITE_SUPABASE_ANON_KEY`
-5. Click **Deploy**. Vercel will build and assign your production URL.
+5. Click **Deploy** (after DB migrations from Merge 1 are verified). Vercel will build and assign your production URL.
 
 ---
 
