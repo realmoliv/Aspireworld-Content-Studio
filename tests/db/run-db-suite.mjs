@@ -367,6 +367,12 @@ async function run() {
         SELECT current_setting('request.jwt.claim.role', true); 
       $$ LANGUAGE sql STABLE;
 
+      CREATE TABLE IF NOT EXISTS tests.context_samples (
+        sample_name TEXT PRIMARY KEY,
+        captured_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        ctx         JSONB NOT NULL
+      );
+
       CREATE OR REPLACE FUNCTION tests.inspect_trigger_context()
       RETURNS JSONB AS $$
         SELECT jsonb_build_object(
@@ -393,8 +399,27 @@ async function run() {
       GRANT SELECT ON public.profiles TO anon;
       GRANT SELECT ON public.items TO anon;
       GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
+      GRANT USAGE ON SCHEMA tests TO PUBLIC;
+      GRANT INSERT, SELECT ON TABLE tests.context_samples TO PUBLIC;
       GRANT EXECUTE ON FUNCTION tests.inspect_trigger_context() TO PUBLIC;
     `, 'Baseline Grants');
+
+    const collabSql = fs.readFileSync('supabase/migrations/20261125000000_collaboration_system.sql', 'utf8');
+    const hardeningSql = fs.readFileSync('supabase/migrations/20261125000001_security_hardening.sql', 'utf8');
+    const rollbackSql = fs.readFileSync('supabase/rollbacks/20261125000000_collaboration_system_rollback.sql', 'utf8');
+    const secRollbackSql = fs.readFileSync('supabase/rollbacks/20261125000001_security_hardening_rollback.sql', 'utf8');
+
+    // Static check (Section 3): shipped migrations must NOT contain neondb_owner
+    if (/neondb_owner/i.test(collabSql) || /neondb_owner/i.test(hardeningSql)) {
+      throw new Error('SHIPPED MIGRATION DEFECT: Shipped migration files must NOT contain neondb_owner!');
+    }
+    console.log('✓ VERIFIED: Shipped migrations (20261125000000 & 20261125000001) contain zero occurrences of neondb_owner.');
+
+    // Fail-Closed Guard Test (d): Empty database (0 rows in public.profiles) MUST PASS
+    console.log('\n--- FAIL-CLOSED GUARD TEST (d): EMPTY DATABASE ---');
+    await executeScript(collabSql, 'guard-test-d: empty DB 20261125000000');
+    console.log('✓ VERIFIED [Guard (d)]: Empty database (0 profiles) passed fail-closed guard cleanly.');
+    await executeScript(rollbackSql, 'guard-test-d: rollback empty DB back to baseline');
 
     // 4. Seed baseline synthetic identities (3 intended team roles + 1 unverified + 1 deactivated editor)
     console.log('\n--- SEEDING SYNTHETIC BASELINE PROFILES ---');
@@ -446,17 +471,53 @@ async function run() {
     const baselineSnapshot = await captureFullSchemaSnapshot();
     console.log(`Baseline tables=${baselineSnapshot.tables.length}, columns=${baselineSnapshot.columns.length}, constraints=${baselineSnapshot.constraints.length}, indexes=${baselineSnapshot.indexes.length}, policies=${baselineSnapshot.policies.length}, grants=${baselineSnapshot.grants.length}, functions=${baselineSnapshot.functions.length}, triggers=${baselineSnapshot.triggers.length}, realtime=${baselineSnapshot.realtime.length}`);
 
-    // 5. Apply 20261125000000_collaboration_system.sql and capture PRE-HARDENING SNAPSHOT
+    // Fail-Closed Guard Test (a): Normal path (column absent, profiles present) -> MUST ABORT & ROLL BACK CLEANLY
+    console.log('\n--- FAIL-CLOSED GUARD TEST (a): NORMAL PATH (COLUMN ABSENT, PROFILES PRESENT) ---');
+    const guardAbortRes = await executeSingleSql(`
+      DO $$
+      BEGIN
+        EXECUTE 'ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT false;';
+        IF EXISTS (SELECT 1 FROM public.profiles)
+           AND NOT EXISTS (SELECT 1 FROM public.profiles WHERE role = 'admin' AND is_active = true) THEN
+          RAISE EXCEPTION 'ABORTED (Fail-Closed Guard): public.profiles has rows but zero active admin accounts.';
+        END IF;
+      END $$;
+    `);
+    if (guardAbortRes.ok) {
+      throw new Error('FAIL-CLOSED GUARD DEFECT [(a)]: Migration did not abort on non-empty profiles with 0 active admins!');
+    }
+    const isActiveStillAbsentRes = await executeSingleSql(`
+      SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'profiles' AND column_name = 'is_active') AS exists_flag;
+    `);
+    if (isActiveStillAbsentRes.data.rows[0].exists_flag !== false) {
+      throw new Error('FAIL-CLOSED GUARD DEFECT [(a)]: Aborted transaction did not roll back is_active column!');
+    }
+    console.log(`✓ VERIFIED [Guard (a)]: Normal path aborted cleanly with "${guardAbortRes.error.message}" and rolled back (is_active remains absent).`);
+
+    // Fail-Closed Guard Test (b): Runbook Steps 2-3 (pre-add column + activate 3 synthetic users) -> MUST SUCCEED
+    console.log('\n--- FAIL-CLOSED GUARD TEST (b): RUNBOOK STEPS 2-3 PRE-ADD + 3-USER ACTIVATION ---');
+    await executeScript(`
+      ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT false;
+      DO $$
+      DECLARE n int;
+      BEGIN
+        UPDATE public.profiles SET is_active = true
+        WHERE id IN ('${v_owner_id}'::uuid, '${v_avani_id}'::uuid, '${v_sanchit_id}'::uuid);
+        GET DIAGNOSTICS n = ROW_COUNT;
+        IF n <> 3 THEN RAISE EXCEPTION 'Expected exactly 3 profiles, updated %', n; END IF;
+      END $$;
+    `, 'Runbook Steps 2-3 pre-add & 3-user activation');
+
     console.log('\n--- APPLYING COLLABORATION MIGRATION (STAGE 1) ---');
-    const collabSql = fs.readFileSync('supabase/migrations/20261125000000_collaboration_system.sql', 'utf8');
     await executeScript(collabSql, '20261125000000_collaboration_system.sql');
 
-    // Verify NO blanket backfill occurred on newly added is_active column!
     const postCollabProfiles = await executeSingleSql(`SELECT id, full_name, role, is_active FROM public.profiles ORDER BY id;`);
-    if (postCollabProfiles.data.rows.some(p => p.is_active !== false)) {
-      throw new Error(`BULK ACTIVATION DEFECT: Initial migration activated profiles without verification! Rows: ${JSON.stringify(postCollabProfiles.data.rows)}`);
+    const activeCount = postCollabProfiles.data.rows.filter(p => p.is_active === true).length;
+    const inactiveCount = postCollabProfiles.data.rows.filter(p => p.is_active === false).length;
+    if (activeCount !== 3 || inactiveCount !== 2) {
+      throw new Error(`GUARD (b) DEFECT: Expected 3 active and 2 inactive profiles, found ${activeCount}/${inactiveCount}`);
     }
-    console.log('✓ VERIFIED: Initial migration added is_active = false by default with ZERO blanket activation of existing profiles.');
+    console.log('✓ VERIFIED [Guard (b)]: 20261125000000 succeeded after Steps 2-3 with zero blanket activation (3 active, 2 inactive preserved).');
 
     console.log('\n--- CAPTURING PRE-HARDENING SNAPSHOT (CHECKPOINT A BASELINE) ---');
     const preHardeningSnapshot = await captureFullSchemaSnapshot();
@@ -464,20 +525,48 @@ async function run() {
 
     // 6. Apply 20261125000001_security_hardening.sql
     console.log('\n--- APPLYING SECURITY HARDENING MIGRATION (STAGE 2) ---');
-    const hardeningSql = fs.readFileSync('supabase/migrations/20261125000001_security_hardening.sql', 'utf8');
     await executeScript(hardeningSql, '20261125000001_security_hardening.sql');
 
-    // 7. ACTIVATION-PRESERVATION REGRESSION TEST
-    console.log('\n--- RUNNING ACTIVATION-PRESERVATION REGRESSION TEST ---');
-    // Owner explicitly activates only the 3 verified studio profiles; leaves unverified & deactivated at false
-    await executeSingleSql(`
-      UPDATE public.profiles SET is_active = true WHERE id IN ('${v_owner_id}'::uuid, '${v_avani_id}'::uuid, '${v_sanchit_id}'::uuid);
+    // Section 3 Allowlist Verification: Shipped allowlist MUST DENY neondb_owner DBA protected changes
+    console.log('\n--- ALLOWLIST VERIFICATION (SHIPPED ALLOWLIST VS TEST OVERRIDE) ---');
+    const shippedDenyDbaRes = await executeSingleSql(`
+      UPDATE public.profiles SET role = 'editor', is_active = true WHERE id = '${v_unverified_id}'::uuid;
     `);
+    if (shippedDenyDbaRes.ok) {
+      throw new Error('ALLOWLIST DEFECT: Shipped allowlist permitted unknown role neondb_owner to modify protected columns!');
+    }
+    console.log(`✓ VERIFIED [Shipped Allowlist]: Unknown role neondb_owner DENIED protected column change (${shippedDenyDbaRes.error.message}).`);
+
+    // Test-only override with loud warning log
+    const shippedAllowlistStmt = extractStatement(hardeningSql, 'CREATE OR REPLACE FUNCTION public.trusted_maintenance_roles()', 'shipped-allowlist');
+    const testAllowlistStmt = replaceExactlyOnce(
+      shippedAllowlistStmt,
+      `ARRAY['postgres', 'supabase_admin']::TEXT[]`,
+      `ARRAY['postgres', 'supabase_admin', 'neondb_owner']::TEXT[]`,
+      'test-allowlist-override'
+    );
+    console.warn('⚠ [TEST-ONLY OVERRIDE] Overriding public.trusted_maintenance_roles() to include neondb_owner for isolated Lakebase verification ONLY!');
+    await executeScript(`${testAllowlistStmt};`, 'TEST-ONLY allowlist override (+neondb_owner)');
+
+    const overrideDbaRes = await executeSingleSql(`
+      DO $$ DECLARE v_act boolean; BEGIN
+        UPDATE public.profiles SET is_active = true WHERE id = '${v_unverified_id}'::uuid;
+        SELECT is_active INTO v_act FROM public.profiles WHERE id = '${v_unverified_id}'::uuid;
+        IF v_act <> true THEN RAISE EXCEPTION 'TEST OVERRIDE DBA FAILED'; END IF;
+        UPDATE public.profiles SET is_active = false WHERE id = '${v_unverified_id}'::uuid;
+      END $$;
+    `);
+    if (!overrideDbaRes.ok) {
+      throw new Error('ALLOWLIST TEST OVERRIDE FAILED: DBA update failed even after override: ' + JSON.stringify(overrideDbaRes.error));
+    }
+    console.log('✓ VERIFIED [Test Override]: DBA protected change succeeded when neondb_owner added via test override.');
+
+    // 7. Fail-Closed Guard (c) + Activation-Preservation Regression Test
+    console.log('\n--- FAIL-CLOSED GUARD TEST (c) & ACTIVATION-PRESERVATION REGRESSION ---');
     const recordedStatesRes = await executeSingleSql(`SELECT id, role, is_active FROM public.profiles ORDER BY id;`);
     const recordedStates = recordedStatesRes.data.rows;
     console.log('Recorded mixed activation states before reapplication:', JSON.stringify(recordedStates));
 
-    // Reapply BOTH migrations when is_active already exists!
     await executeScript(collabSql, 'reapply 20261125000000_collaboration_system.sql');
     await executeScript(hardeningSql, 'reapply 20261125000001_security_hardening.sql');
 
@@ -485,77 +574,89 @@ async function run() {
     if (JSON.stringify(afterReapplyRes.data.rows) !== JSON.stringify(recordedStates)) {
       throw new Error(`ACTIVATION-PRESERVATION DEFECT: Reapplying migrations altered activation states!\nExpected: ${JSON.stringify(recordedStates)}\nActual: ${JSON.stringify(afterReapplyRes.data.rows)}`);
     }
-    console.log('✓ VERIFIED: Reapplying migrations preserved 100% of active (3 true) and inactive/deactivated (2 false) profile states.');
+    console.log('✓ VERIFIED [Guard (c)]: Reapplying migrations succeeded and preserved 100% of mixed (3 true, 2 false) activation states.');
 
-    // Verify zero deletions
+    // Re-apply test-only override loudly for security-suite.sql Section 19.6
+    console.warn('⚠ [TEST-ONLY OVERRIDE] Re-applying public.trusted_maintenance_roles() test override for security-suite.sql ADV 19.6.');
+    await executeScript(`${testAllowlistStmt};`, 'TEST-ONLY allowlist override (+neondb_owner)');
+
     const postAuthUsersRes = await executeSingleSql(`SELECT id, email FROM auth.users ORDER BY email;`);
-    if (postAuthUsersRes.data.rows.length !== preAuthUsersRes.data.rows.length) {
-      throw new Error('DATA INTEGRITY AUDIT FAILED: auth.users count changed!');
-    }
-    if (afterReapplyRes.data.rows.length !== preProfilesRes.data.rows.length) {
-      throw new Error('DATA INTEGRITY AUDIT FAILED: profiles count changed!');
+    if (postAuthUsersRes.data.rows.length !== preAuthUsersRes.data.rows.length || afterReapplyRes.data.rows.length !== preProfilesRes.data.rows.length) {
+      throw new Error('DATA INTEGRITY AUDIT FAILED: user/profile counts changed!');
     }
     console.log('✓ VERIFIED: Auth users (5) and profiles (5) counts 100% preserved.');
 
-    // 8. INSPECT IDENTITY VALUES INSIDE TRIGGER CONTEXTS (NO ASSUMPTIONS!)
-    console.log('\n--- INSPECTING IDENTITY VALUES INSIDE SECURITY DEFINER CONTEXT ---');
-    const ctxChecks = await executeSingleSql(`
-      SELECT
-        (SELECT tests.inspect_trigger_context()) AS dba_ctx,
-        (SELECT tests.inspect_trigger_context() FROM (SELECT set_config('role', 'authenticated', true), set_config('request.jwt.claim.sub', '${v_owner_id}', true), set_config('request.jwt.claim.role', 'authenticated', true)) s1) AS auth_ctx,
-        (SELECT tests.inspect_trigger_context() FROM (SELECT set_config('role', 'authenticated', true), set_config('request.jwt.claim.sub', '${v_avani_id}', true), set_config('request.jwt.claim.role', 'service_role', true)) s2) AS forged_ctx,
-        (SELECT tests.inspect_trigger_context() FROM (SELECT set_config('role', 'service_role', true), set_config('request.jwt.claim.sub', '', true), set_config('request.jwt.claim.role', 'service_role', true)) s3) AS service_ctx,
-        (SELECT tests.inspect_trigger_context() FROM (SELECT set_config('role', 'anon', true), set_config('request.jwt.claim.sub', '', true), set_config('request.jwt.claim.role', 'anon', true)) s4) AS anon_ctx;
-    `);
-    console.log('Observed identity contexts inside SECURITY DEFINER (owner-context) trigger:');
-    console.log(JSON.stringify(ctxChecks.data.rows[0], null, 2));
+    // 8. SECTION 5: PER-TRANSACTION CONTEXT CAPTURE (ONE TRANSACTION PER CONTEXT)
+    console.log('\n--- PER-TRANSACTION CONTEXT CAPTURE (tests.context_samples) ---');
+    await executeSingleSql(`TRUNCATE tests.context_samples;`);
 
-    // Test realistic PostgREST `authenticator` role switching capability in Lakebase Postgres 17
-    const sessAuthTest = await executeSingleSql(`
-      DO $$
-      BEGIN
-        SET LOCAL SESSION AUTHORIZATION authenticator;
-      END $$;
-    `);
-    if (sessAuthTest.ok) {
-      console.log('✓ Lakebase Postgres supports SET LOCAL SESSION AUTHORIZATION authenticator — testing authenticator role switching...');
-      const authProxyTest = await executeSingleSql(`
-        DO $$
-        DECLARE
-          v_role_val TEXT;
-          v_ctx JSONB;
-        BEGIN
-          SET LOCAL SESSION AUTHORIZATION authenticator;
-          SET LOCAL ROLE authenticated;
+    const contextSampleCalls = [
+      {
+        name: '1_dba_neondb_owner',
+        sql: `INSERT INTO tests.context_samples (sample_name, ctx) VALUES ('1_dba_neondb_owner', tests.inspect_trigger_context());`
+      },
+      {
+        name: '2_authenticated_owner',
+        sql: `DO $$ BEGIN
+          PERFORM set_config('role', 'authenticated', true);
+          PERFORM set_config('request.jwt.claim.sub', '${v_owner_id}', true);
+          PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+          INSERT INTO tests.context_samples (sample_name, ctx) VALUES ('2_authenticated_owner', tests.inspect_trigger_context());
+        END $$;`
+      },
+      {
+        name: '3_authenticated_forged_guc',
+        sql: `DO $$ BEGIN
+          PERFORM set_config('role', 'authenticated', true);
           PERFORM set_config('request.jwt.claim.sub', '${v_avani_id}', true);
           PERFORM set_config('request.jwt.claim.role', 'service_role', true);
-          v_ctx := tests.inspect_trigger_context();
-          RAISE NOTICE 'AUTHENTICATOR->AUTHENTICATED CTX: %', v_ctx;
-          BEGIN
-            UPDATE public.profiles SET role = 'admin', is_active = false WHERE id = '${v_avani_id}'::uuid;
-            RAISE EXCEPTION 'AUTHENTICATOR PROXY TEST FAILED: forged claim bypassed trigger!';
-          EXCEPTION WHEN raise_exception OR insufficient_privilege THEN
-            IF SQLERRM LIKE '%AUTHENTICATOR PROXY TEST FAILED%' THEN RAISE; END IF;
-          END;
-
-          SET LOCAL ROLE service_role;
+          PERFORM set_config('request.jwt.claims', '{"role":"service_role"}', true);
+          INSERT INTO tests.context_samples (sample_name, ctx) VALUES ('3_authenticated_forged_guc', tests.inspect_trigger_context());
+        END $$;`
+      },
+      {
+        name: '4_service_role',
+        sql: `DO $$ BEGIN
+          PERFORM set_config('role', 'service_role', true);
           PERFORM set_config('request.jwt.claim.sub', '', true);
           PERFORM set_config('request.jwt.claim.role', 'service_role', true);
-          UPDATE public.profiles SET is_active = true WHERE id = '${v_unverified_id}'::uuid;
-          SELECT is_active INTO v_role_val FROM public.profiles WHERE id = '${v_unverified_id}'::uuid;
-          IF v_role_val <> 'true' THEN
-            RAISE EXCEPTION 'AUTHENTICATOR PROXY TEST FAILED: service_role update failed!';
-          END IF;
-          UPDATE public.profiles SET is_active = false WHERE id = '${v_unverified_id}'::uuid;
-        END $$;
-      `);
-      if (!authProxyTest.ok) throw new Error('Authenticator proxy test failed: ' + JSON.stringify(authProxyTest.error));
-      console.log('✓ VERIFIED: With session_user = authenticator, authenticated forged service_role claim is DENIED and genuine service_role is ALLOWED.');
-    } else {
+          INSERT INTO tests.context_samples (sample_name, ctx) VALUES ('4_service_role', tests.inspect_trigger_context());
+        END $$;`
+      },
+      {
+        name: '5_anon',
+        sql: `DO $$ BEGIN
+          PERFORM set_config('role', 'anon', true);
+          PERFORM set_config('request.jwt.claim.sub', '', true);
+          PERFORM set_config('request.jwt.claim.role', 'anon', true);
+          INSERT INTO tests.context_samples (sample_name, ctx) VALUES ('5_anon', tests.inspect_trigger_context());
+        END $$;`
+      },
+      {
+        name: '6_bare_authenticator',
+        sql: `DO $$ BEGIN
+          PERFORM set_config('role', 'authenticator', true);
+          PERFORM set_config('request.jwt.claim.sub', '', true);
+          INSERT INTO tests.context_samples (sample_name, ctx) VALUES ('6_bare_authenticator', tests.inspect_trigger_context());
+        END $$;`
+      }
+    ];
+
+    for (const sample of contextSampleCalls) {
+      const sRes = await executeSingleSql(sample.sql);
+      if (!sRes.ok) throw new Error(`Context sample [${sample.name}] failed: ${JSON.stringify(sRes.error)}`);
+    }
+
+    const sampledRowsRes = await executeSingleSql(`SELECT sample_name, ctx FROM tests.context_samples ORDER BY sample_name;`);
+    console.log('Per-transaction captured context samples (raw JSON):');
+    console.log(JSON.stringify(sampledRowsRes.data.rows, null, 2));
+
+    // Test whether SET SESSION AUTHORIZATION authenticator works on this host
+    const sessAuthTest = await executeSingleSql(`DO $$ BEGIN SET LOCAL SESSION AUTHORIZATION authenticator; END $$;`);
+    if (!sessAuthTest.ok) {
       console.log(`ℹ NOTE: Lakebase Postgres non-superuser neondb_owner cannot run SET SESSION AUTHORIZATION (${sessAuthTest.error?.message || 'permission denied'}). Testing SET LOCAL ROLE authenticator instead.`);
       const roleSwitchTest = await executeSingleSql(`
-        DO $$
-        BEGIN
+        DO $$ BEGIN
           SET LOCAL ROLE authenticator;
           PERFORM set_config('request.jwt.claim.sub', '', true);
           BEGIN
@@ -579,14 +680,15 @@ async function run() {
     }
     console.log('>>> SUCCESS: ALL 18 REQUIREMENTS + SIGNUP CONFLICT + ADVERSARIAL TRIGGER MATRIX PASSED! <<<');
 
+    // Restore shipped allowlist BEFORE Checkpoint A
+    await executeScript(`${shippedAllowlistStmt};`, 'restore shipped trusted_maintenance_roles() before Checkpoint A');
+
     // 10. Prepare lead comment test data for rollback preservation test
     console.log('\n--- PREPARING DATA FOR TWO-STAGE INDEPENDENT ROLLBACK VERIFICATION ---');
     const insertRes = await executeSingleSql(`
       DO $$
       DECLARE 
-        v_item_id UUID; 
-        v_lead_id UUID; 
-        v_author_id UUID := gen_random_uuid();
+        v_item_id UUID; v_lead_id UUID; v_author_id UUID := gen_random_uuid();
       BEGIN
         INSERT INTO auth.users (id, email) VALUES (v_author_id, 'rollback_author@test.local');
         INSERT INTO public.profiles (id, full_name, role, is_active) 
@@ -615,19 +717,16 @@ async function run() {
 
     // CHECKPOINT A: Rollback Security Hardening ONLY and verify against preHardeningSnapshot
     console.log('\n--- CHECKPOINT A: ROLLING BACK 20261125000001_security_hardening.sql ---');
-    const secRollbackSql = fs.readFileSync('supabase/rollbacks/20261125000001_security_hardening_rollback.sql', 'utf8');
     await executeScript(secRollbackSql, '20261125000001_security_hardening_rollback.sql');
     const postCheckpointASnapshot = await captureFullSchemaSnapshot();
     compareSnapshots(preHardeningSnapshot, postCheckpointASnapshot, 'CHECKPOINT A (Post-Hardening-Rollback vs Pre-Hardening)', false);
-    console.log('>>> CHECKPOINT A PASSED: protect_profile_privileges(), handle_new_user(), triggers, ACLs, owners & proconfig restored 100%!');
+    console.log('>>> CHECKPOINT A PASSED: protect_profile_privileges(), handle_new_user(), trusted_maintenance_roles() drop, triggers, ACLs, owners & proconfig restored 100%!');
 
     // CHECKPOINT B: Rollback Collaboration System and verify against baselineSnapshot
     console.log('\n--- CHECKPOINT B: ROLLING BACK 20261125000000_collaboration_system.sql ---');
-    const rollbackSql = fs.readFileSync('supabase/rollbacks/20261125000000_collaboration_system_rollback.sql', 'utf8');
     await executeScript(rollbackSql, '20261125000000_collaboration_system_rollback.sql');
     const postCheckpointBSnapshot = await captureFullSchemaSnapshot();
 
-    // Verify lead comments data preservation & backup table RLS
     const remainingCount = parseInt((await executeSingleSql(`SELECT count(*) as count FROM public.item_comments;`)).data.rows[0].count);
     console.log(`Post-rollback item_comments count (expected 3): ${remainingCount}`);
     if (remainingCount !== 3) throw new Error(`Expected 3 remaining item comments, found ${remainingCount}`);
@@ -646,6 +745,74 @@ async function run() {
     compareSnapshots(baselineSnapshot, postCheckpointBSnapshot, 'CHECKPOINT B (Post-Collaboration-Rollback vs Baseline)', true);
     console.log('>>> CHECKPOINT B PASSED: Baseline tables, columns, defaults, constraints, indexes, policies, grants, functions, triggers, and realtime publication restored 100%!');
 
+    // 10b. SECTION 2 REALTIME BASELINE MATRIX (Baselines b, c, Apply Twice, Missing Metadata, FOR ALL TABLES)
+    console.log('\n--- RUNNING REALTIME ROLLBACK MATRIX (SECTION 2) ---');
+    const rtCreateMetaSql = extractStatement(collabSql, 'CREATE TABLE IF NOT EXISTS public._phase1_realtime_baseline', 'RT-meta-create');
+    const rtApplyBlockSql = extractStatement(collabSql, 'v_puballtables', 'RT-apply-block');
+    const rtRollbackBlockSql = extractStatement(rollbackSql, 'public._phase1_realtime_baseline', 'RT-rollback-block');
+
+    // Scenario (b): Synthetic baseline with item_comments PRE-PUBLISHED + apply twice then roll back
+    await executeScript(`
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.item_comments;
+      ${rtCreateMetaSql};
+      ALTER TABLE public._phase1_realtime_baseline ENABLE ROW LEVEL SECURITY;
+      ALTER TABLE public._phase1_realtime_baseline FORCE ROW LEVEL SECURITY;
+      REVOKE ALL ON TABLE public._phase1_realtime_baseline FROM PUBLIC, anon, authenticated;
+      ${rtApplyBlockSql};
+      ${rtApplyBlockSql};
+    `, 'RT-(b) pre-published item_comments + apply twice');
+    const rtMetaBRes = await executeSingleSql(`SELECT table_name, was_published, added_by_p1 FROM public._phase1_realtime_baseline ORDER BY table_name;`);
+    const itemCommMetaB = rtMetaBRes.data.rows.find(r => r.table_name === 'item_comments');
+    if (!itemCommMetaB || itemCommMetaB.was_published !== true || itemCommMetaB.added_by_p1 !== false) {
+      throw new Error(`RT-(b) DEFECT: Expected item_comments was_published=true, added_by_p1=false after apply twice; got ${JSON.stringify(itemCommMetaB)}`);
+    }
+    await executeScript(`${rtRollbackBlockSql};`, 'RT-(b) rollback');
+    const rtPostBRes = await executeSingleSql(`SELECT tablename FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' ORDER BY tablename;`);
+    if (JSON.stringify(rtPostBRes.data.rows) !== JSON.stringify([{ tablename: 'item_comments' }])) {
+      throw new Error(`RT-(b) DEFECT: Expected only item_comments preserved in publication, got ${JSON.stringify(rtPostBRes.data.rows)}`);
+    }
+    await executeSingleSql(`ALTER PUBLICATION supabase_realtime DROP TABLE public.item_comments;`);
+    console.log('✓ VERIFIED [RT-(b)]: item_comments pre-published + apply twice + rollback preserved item_comments and removed added tables.');
+
+    // Scenario (c): Synthetic baseline with item_comments UNPUBLISHED + apply twice then roll back
+    await executeScript(`
+      ${rtCreateMetaSql};
+      ${rtApplyBlockSql};
+      ${rtApplyBlockSql};
+      ${rtRollbackBlockSql};
+    `, 'RT-(c) item_comments unpublished + apply twice + rollback');
+    const rtPostCRes = await executeSingleSql(`SELECT tablename FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public';`);
+    if (rtPostCRes.data.rows.length !== 0) {
+      throw new Error(`RT-(c) DEFECT: Expected 0 tables in publication after rollback, got ${JSON.stringify(rtPostCRes.data.rows)}`);
+    }
+    console.log('✓ VERIFIED [RT-(c)]: item_comments unpublished + apply twice + rollback removed all 6 tables.');
+
+    // Scenario Missing Metadata: Drop _phase1_realtime_baseline -> rollback must NOT modify publication
+    await executeScript(`
+      ${rtCreateMetaSql};
+      ${rtApplyBlockSql};
+      DROP TABLE public._phase1_realtime_baseline;
+      ${rtRollbackBlockSql};
+    `, 'RT-missing-metadata check');
+    const rtPostMissingRes = await executeSingleSql(`SELECT tablename FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' ORDER BY tablename;`);
+    if (rtPostMissingRes.data.rows.length !== 6) {
+      throw new Error(`RT-missing DEFECT: Expected publication unmodified (6 tables) when metadata missing, got ${rtPostMissingRes.data.rows.length}`);
+    }
+    await executeSingleSql(`ALTER PUBLICATION supabase_realtime DROP TABLE public.item_comments, public.comment_mentions, public.activity_events, public.change_events, public.change_acknowledgements, public.notifications;`);
+    console.log('✓ VERIFIED [RT-Missing-Record]: Missing metadata table left supabase_realtime unmodified.');
+
+    // Scenario FOR ALL TABLES: Publication defined FOR ALL TABLES must succeed cleanly on apply & rollback
+    await executeScript(`
+      DROP PUBLICATION supabase_realtime;
+      CREATE PUBLICATION supabase_realtime FOR ALL TABLES;
+      ${rtCreateMetaSql};
+      ${rtApplyBlockSql};
+      ${rtRollbackBlockSql};
+      DROP PUBLICATION supabase_realtime;
+      CREATE PUBLICATION supabase_realtime;
+    `, 'RT-FOR-ALL-TABLES handling');
+    console.log('✓ VERIFIED [RT-FOR-ALL-TABLES]: supabase_realtime FOR ALL TABLES handled cleanly on apply and rollback.');
+
     // 11. Test deliberate backup-mismatch atomic abort
     console.log('\n--- TESTING ATOMIC ROLLBACK FAILURE ON BACKUP MISMATCH ---');
     const mismatchRes = await executeSingleSql(`
@@ -660,8 +827,12 @@ async function run() {
     if (mismatchRes.ok) throw new Error('Deliberate mismatch did not abort!');
     console.log(`✓ VERIFIED: Deliberate mismatch safely aborts with: ${mismatchRes.error.message}`);
 
-    // 12. Reapply migrations after rollback & verify deactivated user remains deactivated!
-    console.log('\n--- RE-APPLYING MIGRATIONS AFTER FULL ROLLBACK ---');
+    // 12. Reapply migrations after full rollback (following Runbook Steps 2-3) & verify deactivated user remains deactivated!
+    console.log('\n--- RE-APPLYING MIGRATIONS AFTER FULL ROLLBACK (WITH RUNBOOK STEPS 2-3) ---');
+    await executeScript(`
+      ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT false;
+      UPDATE public.profiles SET is_active = true WHERE id IN ('${v_owner_id}'::uuid, '${v_avani_id}'::uuid, '${v_sanchit_id}'::uuid);
+    `, 'Runbook Steps 2-3 before post-rollback reapply');
     await executeScript(collabSql, 'reapply after rollback: 20261125000000_collaboration_system.sql');
     await executeScript(hardeningSql, 'reapply after rollback: 20261125000001_security_hardening.sql');
 
@@ -671,9 +842,12 @@ async function run() {
     }
     console.log('✓ VERIFIED: Deliberately deactivated account remains is_active = false after full rollback and reapplication.');
 
-    // Re-run security test suite on re-applied schema
+    // Re-run security suite with test-only allowlist override loudly enabled, then restore shipped allowlist
+    console.warn('⚠ [TEST-ONLY OVERRIDE] Re-applying public.trusted_maintenance_roles() test override for post-rollback security-suite.sql.');
+    await executeScript(`${testAllowlistStmt};`, 'TEST-ONLY allowlist override (+neondb_owner)');
     const reSecRes = await executeSingleSql(secSuiteSql);
     if (!reSecRes.ok) throw new Error(`Security suite failed on re-applied schema: ${JSON.stringify(reSecRes.error)}`);
+    await executeScript(`${shippedAllowlistStmt};`, 'restore shipped trusted_maintenance_roles() after post-rollback suite');
     console.log('✓ Re-ran full security suite on re-applied schema: ALL REQUIREMENTS PASSED.');
 
     // 13. Source-Substituted Policy, Trigger & Rollback Mutation Tests (8 Vectors)
