@@ -691,9 +691,11 @@ async function run() {
         v_item_id UUID; v_lead_id UUID; v_author_id UUID := gen_random_uuid();
       BEGIN
         INSERT INTO auth.users (id, email) VALUES (v_author_id, 'rollback_author@test.local');
+        SET LOCAL ROLE service_role;
         INSERT INTO public.profiles (id, full_name, role, is_active) 
         VALUES (v_author_id, 'Rollback Author', 'editor', true)
         ON CONFLICT (id) DO UPDATE SET role = EXCLUDED.role, is_active = EXCLUDED.is_active;
+        SET LOCAL ROLE none;
 
         INSERT INTO public.items (title, content_type, pillar, post_date, created_by)
         VALUES ('Item To Keep', 'Reel', 'Proof', CURRENT_DATE, v_author_id)
@@ -859,9 +861,11 @@ async function run() {
         v_item UUID; v_lead UUID; v_comm UUID; v_lead_comm UUID; v_notif UUID;
       BEGIN
         INSERT INTO auth.users (id, email) VALUES (v_admin, 'mut_admin@test.local'), (v_ed, 'mut_ed@test.local'), (v_rev, 'mut_rev@test.local');
+        SET LOCAL ROLE service_role;
         INSERT INTO public.profiles (id, full_name, role, is_active) VALUES
           (v_admin, 'Mut Admin', 'admin', true), (v_ed, 'Mut Editor', 'editor', true), (v_rev, 'Mut Reviewer', 'reviewer', true)
         ON CONFLICT (id) DO UPDATE SET role = EXCLUDED.role, is_active = EXCLUDED.is_active;
+        SET LOCAL ROLE none;
         INSERT INTO public.items (title, content_type, pillar, post_date, created_by) VALUES ('Mut Item', 'Reel', 'Proof', CURRENT_DATE, v_ed) RETURNING id INTO v_item;
         INSERT INTO public.leads (name, lead_date, source, status, owner_id) VALUES ('Mut Lead', CURRENT_DATE, 'Organic', 'New', v_ed) RETURNING id INTO v_lead;
         INSERT INTO public.item_comments (item_id, author_id, body) VALUES (v_item, v_ed, 'Mut comment on item') RETURNING id INTO v_comm;
@@ -1081,7 +1085,7 @@ async function run() {
       getHash: () => getFunctionHash('protect_profile_privileges'),
       weakenSql: `${mutPrivTrigger};`,
       restoreSql: `${origPrivTrigger};`,
-      cleanupSql: `UPDATE public.profiles SET role = 'editor', is_active = true WHERE full_name = 'Mut Editor';`,
+      cleanupSql: `DO $$ BEGIN SET LOCAL ROLE service_role; UPDATE public.profiles SET role = 'editor', is_active = true WHERE full_name = 'Mut Editor'; END $$;`,
       assertionSql: `DO $$ DECLARE v_ed UUID; BEGIN
         SELECT id INTO v_ed FROM public.profiles WHERE full_name = 'Mut Editor' LIMIT 1;
         PERFORM set_config('role', 'authenticated', true);
@@ -1118,7 +1122,7 @@ async function run() {
       getHash: () => getFunctionHash('trusted_maintenance_roles'),
       weakenSql: `${mutAllowlistFn};`,
       restoreSql: `${controlAllowlistFn};`,
-      cleanupSql: `UPDATE public.profiles SET role = 'editor', is_active = true WHERE full_name = 'Mut Editor';`,
+      cleanupSql: `DO $$ BEGIN SET LOCAL ROLE service_role; UPDATE public.profiles SET role = 'editor', is_active = true WHERE full_name = 'Mut Editor'; END $$;`,
       assertionSql: `DO $$ DECLARE v_ed UUID; BEGIN
         SELECT id INTO v_ed FROM public.profiles WHERE full_name = 'Mut Editor' LIMIT 1;
         PERFORM set_config('role', 'authenticated', true);
