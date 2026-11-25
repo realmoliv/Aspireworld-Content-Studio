@@ -50,33 +50,60 @@ $$;
 
 
 -- ************************************************************
--- 1. RESTORE EXACT PRE-MIGRATION REALTIME PUBLICATION STATE
+-- 1. RESTORE EXACT PRE-MIGRATION REALTIME PUBLICATION STATE (METADATA-DRIVEN)
 -- ************************************************************
 DO $$
 DECLARE
-  v_table text;
-  v_tables text[] := ARRAY[
-    'item_comments',
-    'comment_mentions',
-    'change_acknowledgements',
-    'notifications',
-    'change_events',
-    'activity_events'
-  ];
+  v_rec RECORD;
+  v_pub_exists boolean := false;
+  v_puballtables boolean := false;
+  v_meta_count int := 0;
 BEGIN
-  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
-    FOREACH v_table IN ARRAY v_tables
+  IF to_regclass('public._phase1_realtime_baseline') IS NULL THEN
+    RAISE NOTICE 'ROLLBACK NOTICE: public._phase1_realtime_baseline record is missing; leaving supabase_realtime publication unmodified.';
+    RETURN;
+  END IF;
+
+  SELECT count(*) INTO v_meta_count FROM public._phase1_realtime_baseline;
+  IF v_meta_count = 0 THEN
+    RAISE NOTICE 'ROLLBACK NOTICE: public._phase1_realtime_baseline record is empty; leaving supabase_realtime publication unmodified.';
+    DROP TABLE IF EXISTS public._phase1_realtime_baseline;
+    RETURN;
+  END IF;
+
+  SELECT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime')
+    INTO v_pub_exists;
+
+  IF v_pub_exists THEN
+    SELECT puballtables INTO v_puballtables
+    FROM pg_publication
+    WHERE pubname = 'supabase_realtime';
+  END IF;
+
+  IF NOT v_pub_exists THEN
+    RAISE NOTICE 'ROLLBACK NOTICE: publication supabase_realtime does not exist; skipping publication changes.';
+  ELSIF v_puballtables THEN
+    RAISE NOTICE 'ROLLBACK NOTICE: publication supabase_realtime is FOR ALL TABLES; skipping DROP TABLE.';
+  ELSE
+    -- Remove ONLY tables recorded as added by Phase 1
+    FOR v_rec IN
+      SELECT table_name
+      FROM public._phase1_realtime_baseline
+      WHERE added_by_p1 = true
+      ORDER BY table_name
     LOOP
       IF EXISTS (
-        SELECT 1 FROM pg_publication_tables 
-        WHERE pubname = 'supabase_realtime' 
-          AND schemaname = 'public' 
-          AND tablename = v_table
+        SELECT 1 FROM pg_publication_tables
+        WHERE pubname = 'supabase_realtime'
+          AND schemaname = 'public'
+          AND tablename = v_rec.table_name
       ) THEN
-        EXECUTE format('ALTER PUBLICATION supabase_realtime DROP TABLE public.%I;', v_table);
+        EXECUTE format('ALTER PUBLICATION supabase_realtime DROP TABLE public.%I;', v_rec.table_name);
       END IF;
     END LOOP;
   END IF;
+
+  DROP TABLE IF EXISTS public._phase1_realtime_baseline;
 END;
 $$;
 

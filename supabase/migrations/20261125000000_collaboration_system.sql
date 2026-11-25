@@ -1483,12 +1483,28 @@ GRANT ALL ON public.notifications TO service_role;
 
 
 -- ************************************************************
--- 13. ENABLE SUPABASE REALTIME REPLICATION
+-- 13. ENABLE SUPABASE REALTIME REPLICATION (WITH FIRST-APPLY METADATA TRACKING)
 -- ************************************************************
+
+-- Private insert-only metadata table capturing each table's pre-Phase-1 publication state.
+-- RLS enabled & forced with zero client grants; re-applying never overwrites baseline records.
+CREATE TABLE IF NOT EXISTS public._phase1_realtime_baseline (
+  table_name    TEXT PRIMARY KEY,
+  was_published BOOLEAN NOT NULL,
+  added_by_p1   BOOLEAN NOT NULL,
+  recorded_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public._phase1_realtime_baseline ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public._phase1_realtime_baseline FORCE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public._phase1_realtime_baseline FROM PUBLIC, anon, authenticated;
 
 DO $$
 DECLARE
   v_table text;
+  v_pub_exists boolean := false;
+  v_puballtables boolean := false;
+  v_already_published boolean := false;
   v_tables text[] := ARRAY[
     'item_comments',
     'comment_mentions',
@@ -1498,17 +1514,49 @@ DECLARE
     'notifications'
   ];
 BEGIN
-  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+  SELECT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime')
+    INTO v_pub_exists;
+
+  IF v_pub_exists THEN
+    SELECT puballtables INTO v_puballtables
+    FROM pg_publication
+    WHERE pubname = 'supabase_realtime';
+  END IF;
+
+  IF NOT v_pub_exists THEN
     FOREACH v_table IN ARRAY v_tables
     LOOP
-      IF NOT EXISTS (
-        SELECT 1 FROM pg_publication_tables 
-        WHERE pubname = 'supabase_realtime' 
-          AND schemaname = 'public' 
+      INSERT INTO public._phase1_realtime_baseline (table_name, was_published, added_by_p1)
+      VALUES (v_table, false, false)
+      ON CONFLICT (table_name) DO NOTHING;
+    END LOOP;
+    RAISE NOTICE 'Publication supabase_realtime not found; recorded unpublished baseline state without modifying publication.';
+  ELSIF v_puballtables THEN
+    FOREACH v_table IN ARRAY v_tables
+    LOOP
+      INSERT INTO public._phase1_realtime_baseline (table_name, was_published, added_by_p1)
+      VALUES (v_table, true, false)
+      ON CONFLICT (table_name) DO NOTHING;
+    END LOOP;
+    RAISE NOTICE 'Publication supabase_realtime is FOR ALL TABLES; recorded baseline without ALTER PUBLICATION ADD TABLE.';
+  ELSE
+    FOREACH v_table IN ARRAY v_tables
+    LOOP
+      SELECT EXISTS (
+        SELECT 1 FROM pg_publication_tables
+        WHERE pubname = 'supabase_realtime'
+          AND schemaname = 'public'
           AND tablename = v_table
-      ) THEN
+      ) INTO v_already_published;
+
+      IF NOT v_already_published THEN
         EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I;', v_table);
       END IF;
+
+      -- Insert-only: ON CONFLICT DO NOTHING ensures re-application never overwrites first-apply state
+      INSERT INTO public._phase1_realtime_baseline (table_name, was_published, added_by_p1)
+      VALUES (v_table, v_already_published, NOT v_already_published)
+      ON CONFLICT (table_name) DO NOTHING;
     END LOOP;
   END IF;
 END;
