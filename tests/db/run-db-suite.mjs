@@ -1,4 +1,28 @@
 import fs from 'fs';
+import crypto from 'crypto';
+
+function sha256(text) {
+  return crypto.createHash('sha256').update(String(text).replace(/\r\n/g, '\n')).digest('hex');
+}
+
+function replaceExactlyOnce(sourceText, searchStr, replaceStr, label) {
+  const normSource = sourceText.replace(/\r\n/g, '\n');
+  const normSearch = searchStr.replace(/\r\n/g, '\n');
+  const normReplace = replaceStr.replace(/\r\n/g, '\n');
+  const occurrences = normSource.split(normSearch).length - 1;
+  if (occurrences !== 1) {
+    throw new Error(`INVALID MUTATION [${label}]: expected exactly 1 substitution match in real source, found ${occurrences}`);
+  }
+  return normSource.replace(normSearch, normReplace);
+}
+
+function extractStatement(sqlText, substring, label) {
+  const match = splitStatements(sqlText.replace(/\r\n/g, '\n')).find(s => s.includes(substring));
+  if (!match) {
+    throw new Error(`EXTRACTION FAILED [${label}]: could not find statement containing "${substring}"`);
+  }
+  return match;
+}
 
 function splitStatements(sql) {
   const statements = [];
@@ -652,8 +676,8 @@ async function run() {
     if (!reSecRes.ok) throw new Error(`Security suite failed on re-applied schema: ${JSON.stringify(reSecRes.error)}`);
     console.log('✓ Re-ran full security suite on re-applied schema: ALL REQUIREMENTS PASSED.');
 
-    // 13. Policy & Trigger Mutation Testing (6 Vectors Caught)
-    console.log('\n--- RUNNING POLICY & TRIGGER MUTATION TESTS (MUTATION COUNT: 6) ---');
+    // 13. Source-Substituted Policy, Trigger & Rollback Mutation Tests (8 Vectors)
+    console.log('\n--- RUNNING SOURCE-SUBSTITUTED MUTATION TESTS (MUTATION COUNT: 8) ---');
     await executeSingleSql(`
       DO $$
       DECLARE
@@ -672,132 +696,325 @@ async function run() {
       END $$;
     `);
 
-    async function testMutation(name, weakenSql, restoreSql, assertionSql, expectedErrorSubstr) {
-      if (weakenSql) await executeScript(weakenSql, 'weaken: ' + name);
-      const res = await executeSingleSql(assertionSql);
-      if (restoreSql) await executeScript(restoreSql, 'restore: ' + name);
-      if (res.ok) throw new Error(`MUTATION TEST FAILED: Policy weakened for "${name}" but assertion passed!`);
-      const errMsg = res.error?.message || JSON.stringify(res.error);
-      if (!errMsg.includes(expectedErrorSubstr)) throw new Error(`MUTATION TEST FAILED for "${name}": Expected "${expectedErrorSubstr}", got "${errMsg}"`);
-      console.log(`  ✓ Mutation caught for [${name}]: correctly failed with ${expectedErrorSubstr}`);
+    async function getFunctionHash(fnName) {
+      const res = await executeSingleSql(`
+        SELECT replace(pg_get_functiondef(p.oid), E'\r\n', E'\n') AS def
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public' AND p.proname = '${fnName}';
+      `);
+      if (!res.ok || res.data.rows.length !== 1) {
+        throw new Error(`HASH CHECK FAILED: function public.${fnName} not found cleanly`);
+      }
+      return sha256(res.data.rows[0].def);
     }
 
-    await testMutation(
-      'Req 14 — Inactive/Unprovisioned user comment SELECT',
-      `DROP POLICY "comments: select scoped" ON public.item_comments;
-       CREATE POLICY "comments: select scoped" ON public.item_comments FOR SELECT TO authenticated USING (true);`,
-      `DROP POLICY "comments: select scoped" ON public.item_comments;
-       CREATE POLICY "comments: select scoped" ON public.item_comments FOR SELECT TO authenticated USING (
-         public.is_member() AND (
-           (item_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.items i WHERE i.id = item_comments.item_id)) OR
-           (lead_id IS NOT NULL AND public.user_role() IN ('admin', 'editor') AND EXISTS (SELECT 1 FROM public.leads l WHERE l.id = item_comments.lead_id))
-         )
-       );`,
-      `DO $$ DECLARE c int; v_item_comm UUID; BEGIN
-         SELECT id INTO v_item_comm FROM public.item_comments WHERE item_id IS NOT NULL LIMIT 1;
-         PERFORM set_config('role', 'authenticated', true);
-         PERFORM set_config('request.jwt.claim.sub', gen_random_uuid()::text, true);
-         SELECT count(*) INTO c FROM public.item_comments WHERE id = v_item_comm;
-         IF c > 0 THEN RAISE EXCEPTION 'REQ 14 FAILED'; END IF;
-       END $$;`,
-      'REQ 14 FAILED'
-    );
+    async function getPolicyHash(tableName, policyName) {
+      const res = await executeSingleSql(`
+        SELECT cmd || '|' || permissive || '|' || roles::text || '|' || COALESCE(qual, '') || '|' || COALESCE(with_check, '') AS def
+        FROM pg_policies
+        WHERE schemaname = 'public' AND tablename = '${tableName}' AND policyname = '${policyName}';
+      `);
+      if (!res.ok || res.data.rows.length !== 1) {
+        throw new Error(`HASH CHECK FAILED: policy "${policyName}" on ${tableName} not found cleanly`);
+      }
+      return sha256(res.data.rows[0].def);
+    }
 
-    await testMutation(
-      'Req 15 — Reviewer lead access exclusion',
-      `DROP POLICY "leads: select for admin/editor" ON public.leads;
-       CREATE POLICY "leads: select for admin/editor" ON public.leads FOR SELECT TO authenticated USING (true);`,
-      `DROP POLICY "leads: select for admin/editor" ON public.leads;
-       CREATE POLICY "leads: select for admin/editor" ON public.leads FOR SELECT TO authenticated USING (public.is_member() AND public.user_role() IN ('admin', 'editor'));`,
-      `DO $$ DECLARE c int; v_rev UUID; v_lead UUID; BEGIN
-         SELECT id INTO v_rev FROM public.profiles WHERE role = 'reviewer' AND is_active = true LIMIT 1;
-         SELECT id INTO v_lead FROM public.leads LIMIT 1;
-         PERFORM set_config('role', 'authenticated', true);
-         PERFORM set_config('request.jwt.claim.sub', v_rev::text, true);
-         SELECT count(*) INTO c FROM public.leads WHERE id = v_lead;
-         IF c > 0 THEN RAISE EXCEPTION 'REQ 15 FAILED'; END IF;
-       END $$;`,
-      'REQ 15 FAILED'
-    );
+    async function runSourceMutation({ id, name, getHash, controlApplySql, weakenSql, restoreSql, assertionSql, cleanupSql }) {
+      const origHash = await getHash();
 
-    await testMutation(
-      'Req 18 — Comment parent entity immutability',
-      `ALTER TABLE public.item_comments DISABLE TRIGGER trg_protect_comment_immutability;`,
-      `ALTER TABLE public.item_comments ENABLE TRIGGER trg_protect_comment_immutability;`,
-      `DO $$ DECLARE v_comm UUID; v_other UUID; v_ed UUID; BEGIN
-         SELECT id, author_id INTO v_comm, v_ed FROM public.item_comments WHERE item_id IS NOT NULL LIMIT 1;
-         INSERT INTO public.items (title, content_type, pillar, post_date, created_by) VALUES ('Other', 'Reel', 'Proof', CURRENT_DATE, v_ed) RETURNING id INTO v_other;
-         PERFORM set_config('role', 'authenticated', true);
-         PERFORM set_config('request.jwt.claim.sub', v_ed::text, true);
-         BEGIN
-           UPDATE public.item_comments SET item_id = v_other WHERE id = v_comm;
-           RAISE EXCEPTION 'REQ 18 FAILED';
-         EXCEPTION WHEN raise_exception THEN IF SQLERRM LIKE '%REQ 18 FAILED%' THEN RAISE; END IF;
-         END;
-       END $$;`,
-      'REQ 18 FAILED'
-    );
+      // 1. Control run FIRST on unmutated schema/rollback
+      if (controlApplySql) await executeScript(controlApplySql, `control-apply: ${id}`);
+      const controlRes = await executeSingleSql(assertionSql);
+      if (!controlRes.ok) {
+        throw new Error(`CONTROL RUN FAILED for [${id} — ${name}]: unmutated assertion threw ${JSON.stringify(controlRes.error)}`);
+      }
+      console.log(`  ✓ Control passed [${id}] (hash=${origHash.slice(0, 12)}...)`);
 
-    await testMutation(
-      'Req 15 — Mention role eligibility on leads',
-      `DROP POLICY "mentions: insert scoped" ON public.comment_mentions;
-       CREATE POLICY "mentions: insert scoped" ON public.comment_mentions FOR INSERT TO authenticated WITH CHECK (true);`,
-      `DROP POLICY "mentions: insert scoped" ON public.comment_mentions;
-       CREATE POLICY "mentions: insert scoped" ON public.comment_mentions FOR INSERT TO authenticated WITH CHECK (
-         public.is_member() AND EXISTS (
-           SELECT 1 FROM public.item_comments c WHERE c.id = comment_mentions.comment_id AND c.author_id = auth.uid()
-           AND ((c.item_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.items i WHERE i.id = c.item_id)) OR (c.lead_id IS NOT NULL AND public.user_role() IN ('admin', 'editor') AND EXISTS (SELECT 1 FROM public.leads l WHERE l.id = c.lead_id)))
-         ) AND EXISTS (
-           SELECT 1 FROM public.profiles p JOIN public.item_comments c ON c.id = comment_mentions.comment_id
-           WHERE p.id = comment_mentions.mentioned_id AND p.is_active = true
-           AND ((c.item_id IS NOT NULL AND p.role IN ('admin', 'editor', 'reviewer')) OR (c.lead_id IS NOT NULL AND p.role IN ('admin', 'editor')))
-         )
-       );`,
-      `DO $$ DECLARE v_ed UUID; v_rev UUID; v_lead_comm UUID; BEGIN
-         SELECT id, author_id INTO v_lead_comm, v_ed FROM public.item_comments WHERE lead_id IS NOT NULL LIMIT 1;
-         SELECT id INTO v_rev FROM public.profiles WHERE role = 'reviewer' AND is_active = true LIMIT 1;
-         PERFORM set_config('role', 'authenticated', true);
-         PERFORM set_config('request.jwt.claim.sub', v_ed::text, true);
-         BEGIN
-           INSERT INTO public.comment_mentions (comment_id, mentioned_id) VALUES (v_lead_comm, v_rev);
-           RAISE EXCEPTION 'REQ 15 FAILED';
-         EXCEPTION WHEN raise_exception THEN IF SQLERRM LIKE '%REQ 15 FAILED%' THEN RAISE; END IF;
-         END;
-       END $$;`,
-      'REQ 15 FAILED'
-    );
+      // 2. Apply exact-once source-substituted mutation
+      await executeScript(weakenSql, `weaken: ${id}`);
 
-    await testMutation(
-      'Req 18 — Notification timestamp spoofing prevention',
-      `ALTER TABLE public.notifications DISABLE TRIGGER trg_protect_notification_fields;`,
-      `ALTER TABLE public.notifications ENABLE TRIGGER trg_protect_notification_fields;`,
-      `DO $$ DECLARE v_notif UUID; v_ed UUID; v_read_at timestamptz; BEGIN
-         SELECT id, user_id INTO v_notif, v_ed FROM public.notifications LIMIT 1;
-         PERFORM set_config('role', 'authenticated', true);
-         PERFORM set_config('request.jwt.claim.sub', v_ed::text, true);
-         UPDATE public.notifications SET read = true, read_at = '2000-01-01 00:00:00+00'::timestamptz WHERE id = v_notif;
-         SELECT read_at INTO v_read_at FROM public.notifications WHERE id = v_notif;
-         IF v_read_at = '2000-01-01 00:00:00+00'::timestamptz THEN RAISE EXCEPTION 'REQ 18 FAILED'; END IF;
-       END $$;`,
-      'REQ 18 FAILED'
-    );
+      // 3. Execute same assertion; must fail specifically with MUT_ERR:<id>
+      const mutRes = await executeSingleSql(assertionSql);
 
-    await testMutation(
-      'Req 9c — Privilege trigger disabled (catches De Morgan / self-elevation)',
-      `ALTER TABLE public.profiles DISABLE TRIGGER trg_protect_profile_privileges;`,
-      `ALTER TABLE public.profiles ENABLE TRIGGER trg_protect_profile_privileges;`,
-      `DO $$ DECLARE v_ed UUID; BEGIN
-         SELECT id INTO v_ed FROM public.profiles WHERE role = 'editor' AND is_active = true LIMIT 1;
-         PERFORM set_config('role', 'authenticated', true);
-         PERFORM set_config('request.jwt.claim.sub', v_ed::text, true);
-         BEGIN
-           UPDATE public.profiles SET role = 'admin', is_active = false WHERE id = v_ed;
-           RAISE EXCEPTION 'REQ 9c FAILED';
-         EXCEPTION WHEN raise_exception THEN IF SQLERRM LIKE '%REQ 9c FAILED%' THEN RAISE; END IF;
-         END;
-       END $$;`,
-      'REQ 9c FAILED'
+      // 4. Restore original definition and clean any mutated test data
+      await executeScript(restoreSql, `restore: ${id}`);
+      if (cleanupSql) await executeScript(cleanupSql, `cleanup: ${id}`);
+
+      if (mutRes.ok) {
+        throw new Error(`MUTATION TEST FAILED [${id}]: Policy/trigger weakened for "${name}", but assertion still passed!`);
+      }
+      const errMsg = mutRes.error?.message || JSON.stringify(mutRes.error);
+      const expectedTag = `MUT_ERR:${id}`;
+      if (!errMsg.includes(expectedTag)) {
+        throw new Error(`INVALID MUTATION [${id}]: Expected specific assertion "${expectedTag}", got unexpected error: ${errMsg}`);
+      }
+
+      // 5. Verify restored definition hash equals original
+      const restoredHash = await getHash();
+      if (restoredHash !== origHash) {
+        throw new Error(`RESTORE HASH MISMATCH [${id}]: expected ${origHash}, got ${restoredHash}`);
+      }
+      console.log(`  ✓ Mutation caught [${id} — ${name}]: failed with ${expectedTag}; restored hash=${restoredHash.slice(0, 12)}... matches.`);
+    }
+
+    // M1: comments: select scoped
+    const origCommentSelect = extractStatement(collabSql, 'CREATE POLICY "comments: select scoped"', 'M1');
+    const mutCommentSelect = replaceExactlyOnce(
+      origCommentSelect,
+      'public.is_member() AND',
+      '(true OR public.is_member()) AND',
+      'M1'
     );
+    await runSourceMutation({
+      id: 'REQ_14_COMMENT_SELECT',
+      name: 'Inactive/unprovisioned user comment SELECT',
+      getHash: () => getPolicyHash('item_comments', 'comments: select scoped'),
+      weakenSql: `DROP POLICY "comments: select scoped" ON public.item_comments;\n${mutCommentSelect};`,
+      restoreSql: `DROP POLICY "comments: select scoped" ON public.item_comments;\n${origCommentSelect};`,
+      assertionSql: `DO $$ DECLARE c int; v_item_comm UUID; BEGIN
+        SELECT id INTO v_item_comm FROM public.item_comments WHERE item_id IS NOT NULL LIMIT 1;
+        PERFORM set_config('role', 'authenticated', true);
+        PERFORM set_config('request.jwt.claim.sub', gen_random_uuid()::text, true);
+        SELECT count(*) INTO c FROM public.item_comments WHERE id = v_item_comm;
+        IF c > 0 THEN RAISE EXCEPTION 'MUT_ERR:REQ_14_COMMENT_SELECT'; END IF;
+      END $$;`
+    });
+
+    // M2: leads: select for admin/editor
+    const origLeadSelect = extractStatement(collabSql, 'CREATE POLICY "leads: select for admin/editor"', 'M2');
+    const mutLeadSelect = replaceExactlyOnce(
+      origLeadSelect,
+      `public.user_role() IN ('admin', 'editor')`,
+      `public.user_role() IN ('admin', 'editor', 'reviewer')`,
+      'M2'
+    );
+    await runSourceMutation({
+      id: 'REQ_15_LEAD_SELECT',
+      name: 'Reviewer lead access exclusion',
+      getHash: () => getPolicyHash('leads', 'leads: select for admin/editor'),
+      weakenSql: `DROP POLICY "leads: select for admin/editor" ON public.leads;\n${mutLeadSelect};`,
+      restoreSql: `DROP POLICY "leads: select for admin/editor" ON public.leads;\n${origLeadSelect};`,
+      assertionSql: `DO $$ DECLARE c int; v_rev UUID; v_lead UUID; BEGIN
+        SELECT id INTO v_rev FROM public.profiles WHERE role = 'reviewer' AND is_active = true LIMIT 1;
+        SELECT id INTO v_lead FROM public.leads LIMIT 1;
+        PERFORM set_config('role', 'authenticated', true);
+        PERFORM set_config('request.jwt.claim.sub', v_rev::text, true);
+        SELECT count(*) INTO c FROM public.leads WHERE id = v_lead;
+        IF c > 0 THEN RAISE EXCEPTION 'MUT_ERR:REQ_15_LEAD_SELECT'; END IF;
+      END $$;`
+    });
+
+    // M3: protect_comment_immutability (own-row comment reaches trigger)
+    const origCommentImm = extractStatement(collabSql, 'CREATE OR REPLACE FUNCTION public.protect_comment_immutability()', 'M3');
+    const mutCommentImm = replaceExactlyOnce(
+      origCommentImm,
+      '(OLD.item_id IS DISTINCT FROM NEW.item_id) OR',
+      '(false AND OLD.item_id IS DISTINCT FROM NEW.item_id) OR',
+      'M3'
+    );
+    await runSourceMutation({
+      id: 'REQ_18_COMMENT_IMMUTABILITY',
+      name: 'Comment parent entity immutability',
+      getHash: () => getFunctionHash('protect_comment_immutability'),
+      weakenSql: `${mutCommentImm};`,
+      restoreSql: `${origCommentImm};`,
+      assertionSql: `DO $$ DECLARE v_comm UUID; v_other UUID; v_ed UUID; v_cur_item UUID; BEGIN
+        SELECT id, author_id, item_id INTO v_comm, v_ed, v_cur_item FROM public.item_comments WHERE item_id IS NOT NULL AND body = 'Mut comment on item' LIMIT 1;
+        SELECT id INTO v_other FROM public.items WHERE id <> v_cur_item LIMIT 1;
+        IF v_other IS NULL THEN
+          INSERT INTO public.items (title, content_type, pillar, post_date, created_by) VALUES ('Mut Other', 'Reel', 'Proof', CURRENT_DATE, v_ed) RETURNING id INTO v_other;
+        END IF;
+        PERFORM set_config('role', 'authenticated', true);
+        PERFORM set_config('request.jwt.claim.sub', v_ed::text, true);
+        BEGIN
+          UPDATE public.item_comments SET item_id = v_other WHERE id = v_comm;
+          PERFORM set_config('role', 'none', true);
+          UPDATE public.item_comments SET item_id = v_cur_item WHERE id = v_comm;
+          RAISE EXCEPTION 'MUT_ERR:REQ_18_COMMENT_IMMUTABILITY';
+        EXCEPTION WHEN raise_exception THEN
+          IF SQLERRM LIKE '%MUT_ERR:REQ_18_COMMENT_IMMUTABILITY%' THEN RAISE; END IF;
+        END;
+      END $$;`
+    });
+
+    // M4: mentions: insert scoped
+    const origMentionInsert = extractStatement(collabSql, 'CREATE POLICY "mentions: insert scoped"', 'M4');
+    const mutMentionInsert = replaceExactlyOnce(
+      origMentionInsert,
+      `(c.lead_id IS NOT NULL AND p.role IN ('admin', 'editor'))`,
+      `(c.lead_id IS NOT NULL AND p.role IN ('admin', 'editor', 'reviewer'))`,
+      'M4'
+    );
+    await runSourceMutation({
+      id: 'REQ_15_LEAD_MENTION_ROLE',
+      name: 'Mention role eligibility on leads',
+      getHash: () => getPolicyHash('comment_mentions', 'mentions: insert scoped'),
+      weakenSql: `DROP POLICY "mentions: insert scoped" ON public.comment_mentions;\n${mutMentionInsert};`,
+      restoreSql: `DROP POLICY "mentions: insert scoped" ON public.comment_mentions;\n${origMentionInsert};`,
+      cleanupSql: `DELETE FROM public.comment_mentions WHERE comment_id IN (SELECT id FROM public.item_comments WHERE lead_id IS NOT NULL);`,
+      assertionSql: `DO $$ DECLARE v_ed UUID; v_rev UUID; v_lead_comm UUID; BEGIN
+        SELECT id, author_id INTO v_lead_comm, v_ed FROM public.item_comments WHERE lead_id IS NOT NULL LIMIT 1;
+        SELECT id INTO v_rev FROM public.profiles WHERE role = 'reviewer' AND is_active = true LIMIT 1;
+        PERFORM set_config('role', 'authenticated', true);
+        PERFORM set_config('request.jwt.claim.sub', v_ed::text, true);
+        BEGIN
+          INSERT INTO public.comment_mentions (comment_id, mentioned_id) VALUES (v_lead_comm, v_rev);
+          RAISE EXCEPTION 'MUT_ERR:REQ_15_LEAD_MENTION_ROLE';
+        EXCEPTION WHEN insufficient_privilege OR check_violation THEN
+          NULL;
+        END;
+      END $$;`
+    });
+
+    // M5: protect_notification_fields (own-row notification reaches trigger)
+    const origNotifProtect = extractStatement(collabSql, 'CREATE OR REPLACE FUNCTION public.protect_notification_fields()', 'M5');
+    const mutNotifProtect = replaceExactlyOnce(
+      origNotifProtect,
+      'NEW.read_at := now();',
+      'NEW.read_at := COALESCE(NEW.read_at, now());',
+      'M5'
+    );
+    await runSourceMutation({
+      id: 'REQ_18_NOTIF_TIMESTAMP',
+      name: 'Notification timestamp spoofing prevention',
+      getHash: () => getFunctionHash('protect_notification_fields'),
+      weakenSql: `${mutNotifProtect};`,
+      restoreSql: `${origNotifProtect};`,
+      cleanupSql: `UPDATE public.notifications SET read = false, read_at = NULL WHERE title = 'Mut Notif';`,
+      assertionSql: `DO $$ DECLARE v_notif UUID; v_ed UUID; v_read_at timestamptz; BEGIN
+        SELECT id, user_id INTO v_notif, v_ed FROM public.notifications WHERE title = 'Mut Notif' LIMIT 1;
+        PERFORM set_config('role', 'authenticated', true);
+        PERFORM set_config('request.jwt.claim.sub', v_ed::text, true);
+        UPDATE public.notifications SET read = true, read_at = '2000-01-01 00:00:00+00'::timestamptz WHERE id = v_notif;
+        SELECT read_at INTO v_read_at FROM public.notifications WHERE id = v_notif;
+        IF v_read_at = '2000-01-01 00:00:00+00'::timestamptz THEN RAISE EXCEPTION 'MUT_ERR:REQ_18_NOTIF_TIMESTAMP'; END IF;
+      END $$;`
+    });
+
+    // M6: protect_profile_privileges De Morgan guard bug (own-row target passes RLS, reaches trigger)
+    const origPrivTrigger = extractStatement(hardeningSql, 'CREATE OR REPLACE FUNCTION public.protect_profile_privileges()', 'M6');
+    const mutPrivTrigger = replaceExactlyOnce(
+      origPrivTrigger,
+      'IF (OLD.role IS NOT DISTINCT FROM NEW.role) AND (OLD.is_active IS NOT DISTINCT FROM NEW.is_active) THEN',
+      'IF (OLD.role IS DISTINCT FROM NEW.role) AND (OLD.is_active IS DISTINCT FROM NEW.is_active) THEN',
+      'M6'
+    );
+    await runSourceMutation({
+      id: 'REQ_9C_DEMORGAN_GUARD',
+      name: 'Privilege trigger guard simultaneous role + is_active bypass',
+      getHash: () => getFunctionHash('protect_profile_privileges'),
+      weakenSql: `${mutPrivTrigger};`,
+      restoreSql: `${origPrivTrigger};`,
+      cleanupSql: `UPDATE public.profiles SET role = 'editor', is_active = true WHERE full_name = 'Mut Editor';`,
+      assertionSql: `DO $$ DECLARE v_ed UUID; BEGIN
+        SELECT id INTO v_ed FROM public.profiles WHERE full_name = 'Mut Editor' LIMIT 1;
+        PERFORM set_config('role', 'authenticated', true);
+        PERFORM set_config('request.jwt.claim.sub', v_ed::text, true);
+        PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+        BEGIN
+          UPDATE public.profiles SET role = 'admin', is_active = false WHERE id = v_ed;
+          RAISE EXCEPTION 'MUT_ERR:REQ_9C_DEMORGAN_GUARD';
+        EXCEPTION WHEN raise_exception THEN
+          IF SQLERRM LIKE '%MUT_ERR:REQ_9C_DEMORGAN_GUARD%' THEN RAISE; END IF;
+        END;
+      END $$;`
+    });
+
+    // M7: trusted_maintenance_roles widened to include 'authenticated' (own-row target passes RLS, reaches trigger)
+    const origAllowlistFn = extractStatement(hardeningSql, 'CREATE OR REPLACE FUNCTION public.trusted_maintenance_roles()', 'M7');
+    const controlAllowlistFn = replaceExactlyOnce(
+      origAllowlistFn,
+      `ARRAY['postgres', 'supabase_admin']::TEXT[]`,
+      `ARRAY['postgres', 'supabase_admin', 'neondb_owner']::TEXT[]`,
+      'M7-control'
+    );
+    const mutAllowlistFn = replaceExactlyOnce(
+      origAllowlistFn,
+      `ARRAY['postgres', 'supabase_admin']::TEXT[]`,
+      `ARRAY['postgres', 'supabase_admin', 'neondb_owner', 'authenticated']::TEXT[]`,
+      'M7-mut'
+    );
+    // Apply control allowlist first (simulating trusted DB owner without 'authenticated'), run mutation, then restore shipped allowlist
+    await executeScript(`${controlAllowlistFn};`, 'M7-setup-control-allowlist');
+    await runSourceMutation({
+      id: 'SEC_ALLOWLIST_AUTHENTICATED',
+      name: 'Allowlist widened to include authenticated role',
+      getHash: () => getFunctionHash('trusted_maintenance_roles'),
+      weakenSql: `${mutAllowlistFn};`,
+      restoreSql: `${controlAllowlistFn};`,
+      cleanupSql: `UPDATE public.profiles SET role = 'editor', is_active = true WHERE full_name = 'Mut Editor';`,
+      assertionSql: `DO $$ DECLARE v_ed UUID; BEGIN
+        SELECT id INTO v_ed FROM public.profiles WHERE full_name = 'Mut Editor' LIMIT 1;
+        PERFORM set_config('role', 'authenticated', true);
+        PERFORM set_config('request.jwt.claim.sub', v_ed::text, true);
+        PERFORM set_config('request.jwt.claim.role', '', true);
+        PERFORM set_config('request.jwt.claims', '', true);
+        BEGIN
+          UPDATE public.profiles SET role = 'admin' WHERE id = v_ed;
+          RAISE EXCEPTION 'MUT_ERR:SEC_ALLOWLIST_AUTHENTICATED';
+        EXCEPTION WHEN raise_exception THEN
+          IF SQLERRM LIKE '%MUT_ERR:SEC_ALLOWLIST_AUTHENTICATED%' THEN RAISE; END IF;
+        END;
+      END $$;`
+    });
+    await executeScript(`${origAllowlistFn};`, 'M7-restore-shipped-allowlist');
+
+    // M8: Old hardcoded Realtime rollback list vs metadata-driven rollback
+    const origRealtimeRollbackBlock = extractStatement(rollbackSql, 'public._phase1_realtime_baseline', 'M8');
+    const mutRealtimeRollbackBlock = replaceExactlyOnce(
+      origRealtimeRollbackBlock,
+      `FOR v_rec IN
+      SELECT table_name
+      FROM public._phase1_realtime_baseline
+      WHERE added_by_p1 = true
+      ORDER BY table_name
+    LOOP`,
+      `FOR v_rec IN
+      SELECT unnest(ARRAY['item_comments','comment_mentions','change_acknowledgements','notifications','change_events','activity_events']) AS table_name
+    LOOP`,
+      'M8'
+    );
+    const seedPrePublishedRtSql = `
+      DO $$ DECLARE t text; BEGIN
+        FOREACH t IN ARRAY ARRAY['item_comments','comment_mentions','activity_events','change_events','change_acknowledgements','notifications'] LOOP
+          IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = t) THEN
+            EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I;', t);
+          END IF;
+        END LOOP;
+        CREATE TABLE IF NOT EXISTS public._phase1_realtime_baseline (
+          table_name TEXT PRIMARY KEY, was_published BOOLEAN NOT NULL, added_by_p1 BOOLEAN NOT NULL, recorded_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        TRUNCATE public._phase1_realtime_baseline;
+        INSERT INTO public._phase1_realtime_baseline (table_name, was_published, added_by_p1) VALUES
+          ('item_comments', true, false),
+          ('comment_mentions', false, true),
+          ('activity_events', false, true),
+          ('change_events', false, true),
+          ('change_acknowledgements', false, true),
+          ('notifications', false, true);
+      END $$;
+    `;
+    await runSourceMutation({
+      id: 'RT_HARDCODED_ROLLBACK',
+      name: 'Hardcoded Realtime rollback list drops pre-published item_comments',
+      getHash: async () => {
+        await executeScript(seedPrePublishedRtSql, 'M8-seed-prepublished-baseline');
+        const res = await executeSingleSql(`SELECT tablename FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' ORDER BY tablename;`);
+        return sha256(JSON.stringify(res.data.rows));
+      },
+      controlApplySql: `${origRealtimeRollbackBlock};`,
+      weakenSql: `${seedPrePublishedRtSql};\n${mutRealtimeRollbackBlock};`,
+      restoreSql: seedPrePublishedRtSql,
+      assertionSql: `DO $$ DECLARE v_kept boolean := false; v_extra int := 0; BEGIN
+        SELECT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'item_comments') INTO v_kept;
+        SELECT count(*) INTO v_extra FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename IN ('comment_mentions','activity_events','change_events','change_acknowledgements','notifications');
+        IF NOT v_kept OR v_extra > 0 THEN
+          RAISE EXCEPTION 'MUT_ERR:RT_HARDCODED_ROLLBACK';
+        END IF;
+      END $$;`
+    });
 
     console.log('\n================================================================');
     console.log(' >>> ALL VERIFICATION PASSES COMPLETED WITH 100% SUCCESS <<<');
@@ -807,7 +1024,7 @@ async function run() {
     console.log(' - Checkpoint A (Security-Hardening Rollback) Proven 100%');
     console.log(' - Checkpoint B (Collaboration-System Rollback) Proven 100%');
     console.log(' - Deactivated Account Remained Deactivated After Rollback & Reapply');
-    console.log(' - 6/6 Mutated Policy/Trigger Assertions Caught');
+    console.log(' - 8/8 Source-Substituted Policy, Trigger & Rollback Mutations Caught');
     console.log('================================================================');
 
   } finally {
