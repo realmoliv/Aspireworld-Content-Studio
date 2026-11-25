@@ -879,7 +879,7 @@ async function run() {
         SET LOCAL ROLE service_role;
         INSERT INTO public.profiles (id, full_name, role, is_active) VALUES
           (v_admin, 'Mut Admin', 'admin', true), (v_ed, 'Mut Editor', 'editor', true), (v_rev, 'Mut Reviewer', 'reviewer', true)
-        ON CONFLICT (id) DO UPDATE SET role = EXCLUDED.role, is_active = EXCLUDED.is_active;
+        ON CONFLICT (id) DO UPDATE SET full_name = EXCLUDED.full_name, role = EXCLUDED.role, is_active = EXCLUDED.is_active;
         SET LOCAL ROLE none;
         INSERT INTO public.items (title, content_type, pillar, post_date, created_by) VALUES ('Mut Item', 'Reel', 'Proof', CURRENT_DATE, v_ed) RETURNING id INTO v_item;
         INSERT INTO public.leads (name, lead_date, source, status, owner_id) VALUES ('Mut Lead', CURRENT_DATE, 'Organic', 'New', v_ed) RETURNING id INTO v_lead;
@@ -1118,6 +1118,7 @@ async function run() {
       cleanupSql: `DO $$ BEGIN SET LOCAL ROLE service_role; UPDATE public.profiles SET role = 'editor', is_active = true WHERE full_name = 'Mut Editor'; END $$;`,
       assertionSql: `DO $$ DECLARE v_ed UUID; BEGIN
         SELECT id INTO v_ed FROM public.profiles WHERE full_name = 'Mut Editor' LIMIT 1;
+        IF v_ed IS NULL THEN RAISE EXCEPTION 'SETUP_ERR: Mut Editor missing'; END IF;
         PERFORM set_config('role', 'authenticated', true);
         PERFORM set_config('request.jwt.claim.sub', v_ed::text, true);
         PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
@@ -1155,6 +1156,7 @@ async function run() {
       cleanupSql: `DO $$ BEGIN SET LOCAL ROLE service_role; UPDATE public.profiles SET role = 'editor', is_active = true WHERE full_name = 'Mut Editor'; END $$;`,
       assertionSql: `DO $$ DECLARE v_ed UUID; BEGIN
         SELECT id INTO v_ed FROM public.profiles WHERE full_name = 'Mut Editor' LIMIT 1;
+        IF v_ed IS NULL THEN RAISE EXCEPTION 'SETUP_ERR: Mut Editor missing'; END IF;
         PERFORM set_config('role', 'authenticated', true);
         PERFORM set_config('request.jwt.claim.sub', v_ed::text, true);
         PERFORM set_config('request.jwt.claim.role', '', true);
