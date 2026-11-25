@@ -10,24 +10,25 @@
 -- Strict preservation policy:
 -- 1. Zero deletion of Auth users or profiles.
 -- 2. Zero bulk deactivation or resetting of roles/is_active flags.
--- 3. All existing user UUIDs, roles (Studio Owner: admin, Avani: editor, Sanchit: editor),
---    and authentication identities remain intact.
+-- 3. All existing user UUIDs, roles, and authentication identities remain intact.
+--    No blanket UPDATE on profiles.is_active is performed here.
 
 
 -- ************************************************************
 -- 2. HARDEN TRIGGER: protect_profile_privileges
 -- ************************************************************
--- Redesigned around trusted execution context rather than client-modifiable custom session settings:
+-- Redesigned around kernel-enforced execution context rather than client-modifiable custom session settings:
 -- 1. Direct database administration context (SQL Editor, migrations, psql, DBA session):
---    Identified by database superuser/owner session_user AND absence of assumed client roles.
--- 2. Genuine service-role backend requests (Edge Functions, internal admin API):
---    Identified by effective PostgreSQL role 'service_role' (kernel-enforced; cannot be assumed
---    by unprivileged client roles).
+--    Identified by database superuser/owner session_user (excluding anon, authenticated,
+--    authenticator, and service_role) AND absence of assumed client roles or JWT claims.
+-- 2. Genuine service-role backend requests (Edge Functions, internal Admin API):
+--    Intended policy: Authorized to modify profile roles/activation ONLY when running under
+--    kernel-enforced PostgreSQL role 'service_role' (cannot be assumed via SET ROLE by client roles).
 -- 3. Untrusted client requests through PostgREST (authenticated or anonymous):
---    Anonymous requests are strictly rejected.
+--    Anonymous requests and unauthenticated callers (NULL auth.uid()) are strictly rejected.
 --    Authenticated callers (role = 'authenticated') MUST report public.user_role() = 'admin'.
---    Client-forged custom settings (e.g. setting request.jwt.claim.role = 'service_role')
---    are strictly ignored whenever the caller's active role is 'authenticated' or auth.uid() is present.
+--    Client-forged custom settings (e.g., request.jwt.claim.role = 'service_role')
+--    are strictly ignored whenever the caller's effective role is 'authenticated'.
 
 CREATE OR REPLACE FUNCTION public.protect_profile_privileges()
 RETURNS TRIGGER AS $$
@@ -35,7 +36,8 @@ DECLARE
   v_effective_role TEXT;
   v_jwt_role TEXT;
 BEGIN
-  -- Only validate if privileged columns (role or is_active) are being modified
+  -- Only validate if privileged columns (role or is_active) are being modified.
+  -- Return early ONLY when NEITHER role NOR is_active changed.
   IF (OLD.role IS NOT DISTINCT FROM NEW.role) AND (OLD.is_active IS NOT DISTINCT FROM NEW.is_active) THEN
     RETURN NEW;
   END IF;
@@ -50,19 +52,24 @@ BEGIN
   ), '');
 
   -- 3. Direct DBA context (psql, SQL Editor, migrations):
-  -- Connecting session_user is the database owner/superuser (not a client role),
-  -- and no client role has been assumed.
-  IF session_user NOT IN ('anon', 'authenticated') AND 
+  -- Connecting session_user is the database owner/superuser (never a client or PostgREST proxy role),
+  -- and no client role or PostgREST JWT claim is present.
+  IF session_user NOT IN ('anon', 'authenticated', 'authenticator', 'service_role') AND
      (v_effective_role IS NULL OR v_effective_role IN ('none', session_user, 'postgres', 'neondb_owner', 'supabase_admin')) AND
      (v_jwt_role IS NULL OR v_jwt_role = '') THEN
     RETURN NEW;
   END IF;
 
   -- 4. Genuine service-role backend context:
-  -- Must be running with effective PostgreSQL role 'service_role'.
-  -- An ordinary client running as 'authenticated' or 'anon' cannot forge this because PostgreSQL
-  -- restricts SET ROLE service_role to authorized roles.
-  IF v_effective_role = 'service_role' AND session_user NOT IN ('anon', 'authenticated') THEN
+  -- Intended policy: Service-role backend operations (Edge Functions, Admin API) are authorized
+  -- to manage profile roles and activation status ONLY when running under the kernel-enforced
+  -- PostgreSQL role 'service_role' (via PostgREST authenticator SET ROLE service_role, or direct
+  -- service_role connection). An ordinary authenticated/anon caller cannot SET ROLE service_role.
+  IF (
+       v_effective_role = 'service_role'
+       OR (session_user = 'service_role' AND (v_effective_role IS NULL OR v_effective_role IN ('none', 'service_role')))
+     )
+     AND session_user NOT IN ('anon', 'authenticated') THEN
     RETURN NEW;
   END IF;
 
@@ -106,7 +113,7 @@ DECLARE
   _full_name TEXT;
   _initials  TEXT;
 BEGIN
-  _full_name := COALESCE(NEW.raw_user_meta_data->>'full_name', NEW.email);
+  _full_name := COALESCE(NULLIF(TRIM(NEW.raw_user_meta_data->>'full_name'), ''), NULLIF(TRIM(NEW.email), ''), 'Team Member');
   _initials := UPPER(LEFT(
     ARRAY_TO_STRING(
       ARRAY(

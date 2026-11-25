@@ -28,6 +28,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
 -- 2. Restore function permissions (20261125000000 did not revoke PUBLIC on protect_profile_privileges)
 REVOKE ALL ON FUNCTION public.protect_profile_privileges() FROM authenticated, service_role;
 GRANT ALL ON FUNCTION public.protect_profile_privileges() TO PUBLIC;
+GRANT ALL ON FUNCTION public.protect_profile_privileges() TO service_role;
 
 -- 3. Restore trigger definition
 DROP TRIGGER IF EXISTS trg_protect_profile_privileges ON public.profiles;

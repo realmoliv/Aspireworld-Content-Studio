@@ -56,6 +56,7 @@ DO $$
 DECLARE
   v_table text;
   v_tables text[] := ARRAY[
+    'item_comments',
     'comment_mentions',
     'change_acknowledgements',
     'notifications',

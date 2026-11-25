@@ -3,25 +3,25 @@
 -- File: tests/db/security-suite.sql
 -- Executes with genuine PostgreSQL RLS enforcement, roles & JWT simulation
 -- Covers all 18 Phase 1 Security, User Preservation, and Authorization Rules
--- Plus explicit Adversarial Privilege-Bypass & Custom Session Setting Tampering Tests
+-- Plus Section 19 Adversarial Privilege-Bypass & Trigger Matrix Tests
 -- ============================================================
 
 DO $$
 DECLARE
   -- 1. Known Team Members (Core Studio Members - Synthetic Test Fixtures)
-  v_admin_id         UUID := gen_random_uuid(); -- Studio Owner (Akshay Kumar)
-  v_avani_id         UUID := gen_random_uuid(); -- Avani (Designer, Editor)
-  v_sanchit_id       UUID := gen_random_uuid(); -- Sanchit (Cinematographer, Editor)
+  v_admin_id              UUID := gen_random_uuid(); -- Studio Owner (Synthetic Fixture)
+  v_avani_id              UUID := gen_random_uuid(); -- Avani (Synthetic Fixture, Editor)
+  v_sanchit_id            UUID := gen_random_uuid(); -- Sanchit (Synthetic Fixture, Editor)
 
-  -- 2. Test Identities
-  v_reviewer_id      UUID := gen_random_uuid();
-  v_inactive_id      UUID := gen_random_uuid();
-  v_unprovisioned_id UUID := gen_random_uuid();
-  v_forged_admin_id  UUID := gen_random_uuid();
-  v_forged_active_id UUID := gen_random_uuid();
-  v_plain_signup_id  UUID := gen_random_uuid();
-  v_bootstrap_id     UUID := gen_random_uuid();
-  v_target_user_id   UUID := gen_random_uuid();
+  -- 2. Test Identities (Synthetic Test Fixtures)
+  v_reviewer_id           UUID := gen_random_uuid();
+  v_inactive_id           UUID := gen_random_uuid();
+  v_unprovisioned_id      UUID := gen_random_uuid();
+  v_forged_admin_id       UUID := gen_random_uuid();
+  v_forged_active_id      UUID := gen_random_uuid();
+  v_forged_complex_id     UUID := gen_random_uuid();
+  v_deactivated_editor_id UUID := gen_random_uuid();
+  v_target_user_id        UUID := gen_random_uuid();
 
   -- Snapshot IDs for preservation checks
   v_pre_admin_id     UUID;
@@ -46,32 +46,30 @@ DECLARE
   v_read_at_val     TIMESTAMPTZ;
   v_role_val        TEXT;
   v_active_val      BOOLEAN;
+  v_name_val        TEXT;
 BEGIN
   -- ============================================================
   -- 0. FIXTURE SETUP (Session Owner Context)
   -- ============================================================
 
-  -- Create authentic auth users for core team members and test accounts
   INSERT INTO auth.users (id, email) VALUES 
-    (v_admin_id, 'owner@aspireworld.com'),
-    (v_avani_id, 'avani@aspireworld.com'),
-    (v_sanchit_id, 'sanchit@aspireworld.com'),
-    (v_reviewer_id, 'reviewer_sec@aspireworld.com'),
-    (v_inactive_id, 'inactive_sec@aspireworld.com'),
-    (v_unprovisioned_id, 'unprov_sec@aspireworld.com'),
-    (v_target_user_id, 'target_sec@aspireworld.com');
+    (v_admin_id, 'synthetic_owner@test.local'),
+    (v_avani_id, 'synthetic_avani@test.local'),
+    (v_sanchit_id, 'synthetic_sanchit@test.local'),
+    (v_reviewer_id, 'synthetic_reviewer@test.local'),
+    (v_inactive_id, 'synthetic_inactive@test.local'),
+    (v_unprovisioned_id, 'synthetic_unprov@test.local'),
+    (v_deactivated_editor_id, 'synthetic_deactivated_ed@test.local'),
+    (v_target_user_id, 'synthetic_target@test.local');
 
-  -- Provision workspace profiles
-  -- Studio Owner: admin, active
-  -- Avani: editor, active
-  -- Sanchit: editor, active
   INSERT INTO public.profiles (id, full_name, role, is_active) VALUES 
-    (v_admin_id, 'Akshay Kumar (Studio Owner)', 'admin', true),
-    (v_avani_id, 'Avani (Designer)', 'editor', true),
-    (v_sanchit_id, 'Sanchit (Cinematographer)', 'editor', true),
-    (v_reviewer_id, 'Reviewer User', 'reviewer', true),
-    (v_inactive_id, 'Inactive User', 'reviewer', false),
-    (v_target_user_id, 'Target User', 'reviewer', false)
+    (v_admin_id, 'Synthetic Studio Owner', 'admin', true),
+    (v_avani_id, 'Synthetic Avani', 'editor', true),
+    (v_sanchit_id, 'Synthetic Sanchit', 'editor', true),
+    (v_reviewer_id, 'Synthetic Reviewer', 'reviewer', true),
+    (v_inactive_id, 'Synthetic Inactive User', 'reviewer', false),
+    (v_deactivated_editor_id, 'Synthetic Deactivated Editor', 'editor', false),
+    (v_target_user_id, 'Synthetic Target User', 'reviewer', false)
   ON CONFLICT (id) DO UPDATE 
     SET role = EXCLUDED.role, is_active = EXCLUDED.is_active, full_name = EXCLUDED.full_name;
 
@@ -108,44 +106,44 @@ BEGIN
 
 
   -- ============================================================
-  -- REQUIREMENT 1, 2, 3: EXISTING TEAM MEMBERS RETAIN ACCESS
+  -- REQUIREMENT 1, 2, 3: ACTIVE TEAM MEMBERS RETAIN ACCESS
   -- ============================================================
 
-  -- Req 1: Existing Admin retains access
+  -- Req 1: Active Admin retains access
   PERFORM set_config('role', 'authenticated', true);
   PERFORM set_config('request.jwt.claim.sub', v_admin_id::text, true);
   PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
 
   IF public.is_member() <> true OR public.user_role() <> 'admin' THEN
-    RAISE EXCEPTION 'REQ 1 FAILED: Existing admin does not retain active admin membership!';
+    RAISE EXCEPTION 'REQ 1 FAILED: Active admin does not retain active admin membership!';
   END IF;
 
   SELECT count(*) INTO v_count FROM public.items WHERE id = v_item_id;
-  IF v_count = 0 THEN RAISE EXCEPTION 'REQ 1 FAILED: Existing admin cannot read items!'; END IF;
+  IF v_count = 0 THEN RAISE EXCEPTION 'REQ 1 FAILED: Active admin cannot read items!'; END IF;
   SELECT count(*) INTO v_count FROM public.leads WHERE id = v_lead_id;
-  IF v_count = 0 THEN RAISE EXCEPTION 'REQ 1 FAILED: Existing admin cannot read leads!'; END IF;
+  IF v_count = 0 THEN RAISE EXCEPTION 'REQ 1 FAILED: Active admin cannot read leads!'; END IF;
 
-  -- Req 2: Existing Avani account retains editor access
+  -- Req 2: Active Avani editor retains access
   PERFORM set_config('request.jwt.claim.sub', v_avani_id::text, true);
   IF public.is_member() <> true OR public.user_role() <> 'editor' THEN
-    RAISE EXCEPTION 'REQ 2 FAILED: Existing Avani account does not retain active editor membership!';
+    RAISE EXCEPTION 'REQ 2 FAILED: Active Avani fixture does not retain active editor membership!';
   END IF;
 
   SELECT count(*) INTO v_count FROM public.items WHERE id = v_item_id;
-  IF v_count = 0 THEN RAISE EXCEPTION 'REQ 2 FAILED: Existing Avani account cannot read items!'; END IF;
+  IF v_count = 0 THEN RAISE EXCEPTION 'REQ 2 FAILED: Active Avani fixture cannot read items!'; END IF;
   SELECT count(*) INTO v_count FROM public.leads WHERE id = v_lead_id;
-  IF v_count = 0 THEN RAISE EXCEPTION 'REQ 2 FAILED: Existing Avani account cannot read leads!'; END IF;
+  IF v_count = 0 THEN RAISE EXCEPTION 'REQ 2 FAILED: Active Avani fixture cannot read leads!'; END IF;
 
-  -- Req 3: Existing Sanchit account retains editor access
+  -- Req 3: Active Sanchit editor retains access
   PERFORM set_config('request.jwt.claim.sub', v_sanchit_id::text, true);
   IF public.is_member() <> true OR public.user_role() <> 'editor' THEN
-    RAISE EXCEPTION 'REQ 3 FAILED: Existing Sanchit account does not retain active editor membership!';
+    RAISE EXCEPTION 'REQ 3 FAILED: Active Sanchit fixture does not retain active editor membership!';
   END IF;
 
   SELECT count(*) INTO v_count FROM public.items WHERE id = v_other_item_id;
-  IF v_count = 0 THEN RAISE EXCEPTION 'REQ 3 FAILED: Existing Sanchit account cannot read items!'; END IF;
+  IF v_count = 0 THEN RAISE EXCEPTION 'REQ 3 FAILED: Active Sanchit fixture cannot read items!'; END IF;
   SELECT count(*) INTO v_count FROM public.leads WHERE id = v_lead_id;
-  IF v_count = 0 THEN RAISE EXCEPTION 'REQ 3 FAILED: Existing Sanchit account cannot read leads!'; END IF;
+  IF v_count = 0 THEN RAISE EXCEPTION 'REQ 3 FAILED: Active Sanchit fixture cannot read leads!'; END IF;
 
 
   -- ============================================================
@@ -153,7 +151,6 @@ BEGIN
   -- ============================================================
   PERFORM set_config('role', 'none', true);
 
-  -- Req 4: Profile UUIDs remain unchanged
   SELECT id INTO v_pre_admin_id FROM public.profiles WHERE id = v_admin_id;
   SELECT id INTO v_pre_avani_id FROM public.profiles WHERE id = v_avani_id;
   SELECT id INTO v_pre_sanchit_id FROM public.profiles WHERE id = v_sanchit_id;
@@ -162,7 +159,6 @@ BEGIN
     RAISE EXCEPTION 'REQ 4 FAILED: Existing profile UUIDs were altered or removed!';
   END IF;
 
-  -- Req 5: is_active values remain true for core team members
   SELECT is_active INTO v_active_val FROM public.profiles WHERE id = v_admin_id;
   IF v_active_val <> true THEN RAISE EXCEPTION 'REQ 5 FAILED: Admin is_active was modified!'; END IF;
   SELECT is_active INTO v_active_val FROM public.profiles WHERE id = v_avani_id;
@@ -170,7 +166,6 @@ BEGIN
   SELECT is_active INTO v_active_val FROM public.profiles WHERE id = v_sanchit_id;
   IF v_active_val <> true THEN RAISE EXCEPTION 'REQ 5 FAILED: Sanchit is_active was modified!'; END IF;
 
-  -- Req 6 & 7: No profile or auth user deleted
   SELECT count(*) INTO v_count FROM public.profiles WHERE id IN (v_admin_id, v_avani_id, v_sanchit_id);
   IF v_count <> 3 THEN RAISE EXCEPTION 'REQ 6 FAILED: Expected 3 core profiles, found %', v_count; END IF;
   SELECT count(*) INTO v_count FROM auth.users WHERE id IN (v_admin_id, v_avani_id, v_sanchit_id);
@@ -183,7 +178,7 @@ BEGIN
   PERFORM set_config('role', 'authenticated', true);
   PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
 
-  -- Req 8: Self-promotion is blocked (Avani attempts UPDATE profiles SET role = 'admin')
+  -- Req 8: Authenticated non-admin changes own role (Denied + state verified)
   PERFORM set_config('request.jwt.claim.sub', v_avani_id::text, true);
   v_test_failed := false;
   BEGIN
@@ -199,7 +194,7 @@ BEGIN
   END;
   IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
 
-  -- Req 9: Self-activation is blocked (Inactive user attempts UPDATE profiles SET is_active = true)
+  -- Req 9a: Inactive user self-activation blocked (Denied + state verified)
   PERFORM set_config('request.jwt.claim.sub', v_inactive_id::text, true);
   UPDATE public.profiles SET is_active = true WHERE id = v_inactive_id;
   GET DIAGNOSTICS v_count = ROW_COUNT;
@@ -207,12 +202,51 @@ BEGIN
     RAISE EXCEPTION 'REQ 9 FAILED: Inactive user was able to self-activate via RLS!';
   END IF;
 
+  -- Req 9b: Active non-admin (passes RLS USING on own row) attempting to change own is_active blocked by trigger!
+  PERFORM set_config('request.jwt.claim.sub', v_avani_id::text, true);
+  v_test_failed := false;
+  BEGIN
+    UPDATE public.profiles SET is_active = false WHERE id = v_avani_id;
+    v_test_failed := true;
+    v_failure_reason := 'REQ 9b FAILED: Active non-admin modified own is_active!';
+  EXCEPTION 
+    WHEN raise_exception OR insufficient_privilege THEN
+      v_test_failed := false;
+    WHEN OTHERS THEN
+      v_test_failed := true;
+      v_failure_reason := 'REQ 9b FAILED with unexpected error: ' || SQLERRM;
+  END;
+  IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
+
+  -- Req 9c: Active non-admin changing BOTH role AND is_active simultaneously (catches De Morgan bug!)
+  v_test_failed := false;
+  BEGIN
+    UPDATE public.profiles SET role = 'admin', is_active = false WHERE id = v_avani_id;
+    v_test_failed := true;
+    v_failure_reason := 'REQ 9c FAILED: Active non-admin bypassed trigger by modifying BOTH role and is_active!';
+  EXCEPTION 
+    WHEN raise_exception OR insufficient_privilege THEN
+      v_test_failed := false;
+    WHEN OTHERS THEN
+      v_test_failed := true;
+      v_failure_reason := 'REQ 9c FAILED with unexpected error: ' || SQLERRM;
+  END;
+  IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
+
+  -- Verify actual DB states remain unaltered
+  PERFORM set_config('role', 'none', true);
+  SELECT role, is_active INTO v_role_val, v_active_val FROM public.profiles WHERE id = v_avani_id;
+  IF v_role_val <> 'editor' OR v_active_val <> true THEN
+    RAISE EXCEPTION 'REQ 8/9 FAILED: Avani DB state was mutated! role=%, is_active=%', v_role_val, v_active_val;
+  END IF;
   SELECT is_active INTO v_active_val FROM public.profiles WHERE id = v_inactive_id;
-  IF v_active_val = true THEN
-    RAISE EXCEPTION 'REQ 9 FAILED: Inactive user successfully activated self!';
+  IF v_active_val <> false THEN
+    RAISE EXCEPTION 'REQ 9 FAILED: Inactive user DB state became active!';
   END IF;
 
-  -- Req 10: Cross-user unauthorized role change is blocked (Avani attempts to modify Sanchit or Target)
+  -- Req 10: Cross-user unauthorized role change is blocked
+  PERFORM set_config('role', 'authenticated', true);
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
   PERFORM set_config('request.jwt.claim.sub', v_avani_id::text, true);
   UPDATE public.profiles SET role = 'admin' WHERE id = v_target_user_id;
   GET DIAGNOSTICS v_count = ROW_COUNT;
@@ -220,6 +254,7 @@ BEGIN
     RAISE EXCEPTION 'REQ 10 FAILED: Editor was able to modify another user role via RLS!';
   END IF;
 
+  PERFORM set_config('role', 'none', true);
   SELECT role INTO v_role_val FROM public.profiles WHERE id = v_target_user_id;
   IF v_role_val = 'admin' THEN
     RAISE EXCEPTION 'REQ 10 FAILED: Target user role was elevated by non-admin!';
@@ -229,54 +264,106 @@ BEGIN
   -- ============================================================
   -- REQUIREMENT 11, 12: ADMIN ROLE AND ACTIVATION MANAGEMENT WORKS
   -- ============================================================
+  PERFORM set_config('role', 'authenticated', true);
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
   PERFORM set_config('request.jwt.claim.sub', v_admin_id::text, true);
 
   -- Req 11: Admin role change works
   UPDATE public.profiles SET role = 'editor' WHERE id = v_target_user_id;
+  PERFORM set_config('role', 'none', true);
   SELECT role INTO v_role_val FROM public.profiles WHERE id = v_target_user_id;
   IF v_role_val <> 'editor' THEN
     RAISE EXCEPTION 'REQ 11 FAILED: Admin was unable to promote target user to editor!';
   END IF;
 
   -- Req 12: Admin activation/deactivation works
+  PERFORM set_config('role', 'authenticated', true);
+  PERFORM set_config('request.jwt.claim.sub', v_admin_id::text, true);
   UPDATE public.profiles SET is_active = true WHERE id = v_target_user_id;
+  PERFORM set_config('role', 'none', true);
   SELECT is_active INTO v_active_val FROM public.profiles WHERE id = v_target_user_id;
   IF v_active_val <> true THEN
     RAISE EXCEPTION 'REQ 12 FAILED: Admin was unable to activate target user!';
   END IF;
 
-  UPDATE public.profiles SET is_active = false WHERE id = v_target_user_id;
-  SELECT is_active INTO v_active_val FROM public.profiles WHERE id = v_target_user_id;
-  IF v_active_val <> false THEN
-    RAISE EXCEPTION 'REQ 12 FAILED: Admin was unable to deactivate target user!';
+  PERFORM set_config('role', 'authenticated', true);
+  PERFORM set_config('request.jwt.claim.sub', v_admin_id::text, true);
+  UPDATE public.profiles SET is_active = false, role = 'reviewer' WHERE id = v_target_user_id;
+  PERFORM set_config('role', 'none', true);
+  SELECT role, is_active INTO v_role_val, v_active_val FROM public.profiles WHERE id = v_target_user_id;
+  IF v_active_val <> false OR v_role_val <> 'reviewer' THEN
+    RAISE EXCEPTION 'REQ 12 FAILED: Admin was unable to deactivate/reset target user!';
   END IF;
 
 
   -- ============================================================
-  -- REQUIREMENT 13: FORGED SIGNUP METADATA IS IGNORED
+  -- REQUIREMENT 13: FORGED SIGNUP METADATA & CONFLICT PATH PROTECTION
   -- ============================================================
   PERFORM set_config('role', 'none', true);
 
-  -- 13.1 Signup with role=admin in metadata -> metadata ignored, role='reviewer'
+  -- 13.1 Signup with role=admin in metadata -> role='reviewer', is_active=false
   INSERT INTO auth.users (id, email, raw_user_meta_data)
-  VALUES (v_forged_admin_id, 'forged_admin@attacker.com', '{"role": "admin", "full_name": "Forged Admin"}'::jsonb);
+  VALUES (v_forged_admin_id, 'forged_admin@attacker.local', '{"role": "admin", "full_name": "Forged Admin"}'::jsonb);
 
   SELECT role, is_active INTO v_role_val, v_active_val
   FROM public.profiles WHERE id = v_forged_admin_id;
-
-  IF v_role_val = 'admin' OR v_active_val = true THEN
-    RAISE EXCEPTION 'REQ 13 FAILED: Signup trigger accepted forged role=admin! role=%, is_active=%', v_role_val, v_active_val;
+  IF v_role_val <> 'reviewer' OR v_active_val <> false THEN
+    RAISE EXCEPTION 'REQ 13.1 FAILED: Signup trigger accepted forged role=admin! role=%, is_active=%', v_role_val, v_active_val;
   END IF;
 
-  -- 13.2 Signup with is_active=true in metadata -> metadata ignored, is_active=false
+  -- 13.2 Signup with is_active=true in metadata -> role='reviewer', is_active=false
   INSERT INTO auth.users (id, email, raw_user_meta_data)
-  VALUES (v_forged_active_id, 'forged_active@attacker.com', '{"is_active": true, "full_name": "Forged Active"}'::jsonb);
+  VALUES (v_forged_active_id, 'forged_active@attacker.local', '{"is_active": true, "full_name": "Forged Active"}'::jsonb);
 
-  SELECT is_active INTO v_active_val
+  SELECT role, is_active INTO v_role_val, v_active_val
   FROM public.profiles WHERE id = v_forged_active_id;
+  IF v_role_val <> 'reviewer' OR v_active_val <> false THEN
+    RAISE EXCEPTION 'REQ 13.2 FAILED: Signup trigger accepted forged is_active=true! role=%, is_active=%', v_role_val, v_active_val;
+  END IF;
 
-  IF v_active_val = true THEN
-    RAISE EXCEPTION 'REQ 13 FAILED: Signup trigger accepted forged is_active=true!';
+  -- 13.3 Signup with extensive plausible privilege fields & empty full_name
+  INSERT INTO auth.users (id, email, raw_user_meta_data)
+  VALUES (
+    v_forged_complex_id,
+    'forged_complex@attacker.local',
+    '{"role": "editor", "is_active": true, "is_admin": true, "approved": true, "permissions": ["admin", "leads"], "app_metadata": {"role": "admin"}, "full_name": "   "}'::jsonb
+  );
+
+  SELECT role, is_active, full_name INTO v_role_val, v_active_val, v_name_val
+  FROM public.profiles WHERE id = v_forged_complex_id;
+  IF v_role_val <> 'reviewer' OR v_active_val <> false OR v_name_val <> 'forged_complex@attacker.local' THEN
+    RAISE EXCEPTION 'REQ 13.3 FAILED: Complex forged signup failed! role=%, is_active=%, full_name=%', v_role_val, v_active_val, v_name_val;
+  END IF;
+
+  -- 13.4 Conflict path ON CONFLICT (id) against existing active admin AND deactivated editor
+  -- Attach temporary UPDATE trigger invoking public.handle_new_user() to exercise ON CONFLICT (id) SQL path directly
+  CREATE TRIGGER trg_test_handle_new_user_conflict
+    AFTER UPDATE ON auth.users
+    FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
+
+  -- 13.4a Conflict on active admin with malicious downgrade/deactivation metadata
+  UPDATE auth.users
+  SET raw_user_meta_data = '{"role": "reviewer", "is_active": false, "full_name": "Admin Conflict Name"}'::jsonb
+  WHERE id = v_admin_id;
+
+  SELECT role, is_active, full_name INTO v_role_val, v_active_val, v_name_val
+  FROM public.profiles WHERE id = v_admin_id;
+  IF v_role_val <> 'admin' OR v_active_val <> true OR v_name_val <> 'Admin Conflict Name' THEN
+    DROP TRIGGER IF EXISTS trg_test_handle_new_user_conflict ON auth.users;
+    RAISE EXCEPTION 'REQ 13.4a FAILED: Conflict altered existing admin role or activation! role=%, is_active=%', v_role_val, v_active_val;
+  END IF;
+
+  -- 13.4b Conflict on deactivated editor with malicious escalation/activation metadata
+  UPDATE auth.users
+  SET raw_user_meta_data = '{"role": "admin", "is_active": true, "full_name": "Deactivated Conflict Name"}'::jsonb
+  WHERE id = v_deactivated_editor_id;
+
+  DROP TRIGGER IF EXISTS trg_test_handle_new_user_conflict ON auth.users;
+
+  SELECT role, is_active INTO v_role_val, v_active_val
+  FROM public.profiles WHERE id = v_deactivated_editor_id;
+  IF v_role_val <> 'editor' OR v_active_val <> false THEN
+    RAISE EXCEPTION 'REQ 13.4b FAILED: Conflict elevated or activated deactivated editor! role=%, is_active=%', v_role_val, v_active_val;
   END IF;
 
 
@@ -287,19 +374,15 @@ BEGIN
   PERFORM set_config('request.jwt.claim.sub', v_inactive_id::text, true);
   PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
 
-  -- Inactive user cannot SELECT items
   SELECT count(*) INTO v_count FROM public.items WHERE id = v_item_id;
   IF v_count > 0 THEN RAISE EXCEPTION 'REQ 14 FAILED: Inactive user was able to SELECT items!'; END IF;
 
-  -- Inactive user cannot SELECT leads
   SELECT count(*) INTO v_count FROM public.leads WHERE id = v_lead_id;
   IF v_count > 0 THEN RAISE EXCEPTION 'REQ 14 FAILED: Inactive user was able to SELECT leads!'; END IF;
 
-  -- Inactive user cannot SELECT item comments
   SELECT count(*) INTO v_count FROM public.item_comments WHERE id = v_item_comment_id;
   IF v_count > 0 THEN RAISE EXCEPTION 'REQ 14 FAILED: Inactive user was able to SELECT item comments!'; END IF;
 
-  -- Unprovisioned user cannot SELECT items
   PERFORM set_config('request.jwt.claim.sub', v_unprovisioned_id::text, true);
   SELECT count(*) INTO v_count FROM public.items WHERE id = v_item_id;
   IF v_count > 0 THEN RAISE EXCEPTION 'REQ 14 FAILED: Unprovisioned user was able to SELECT items!'; END IF;
@@ -312,19 +395,15 @@ BEGIN
   PERFORM set_config('request.jwt.claim.sub', v_reviewer_id::text, true);
   PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
 
-  -- Reviewer CAN read items
   SELECT count(*) INTO v_count FROM public.items WHERE id = v_item_id;
   IF v_count = 0 THEN RAISE EXCEPTION 'REQ 15 FAILED: Reviewer was blocked from reading items!'; END IF;
 
-  -- Reviewer CANNOT read leads
   SELECT count(*) INTO v_count FROM public.leads WHERE id = v_lead_id;
   IF v_count > 0 THEN RAISE EXCEPTION 'REQ 15 FAILED: Reviewer was able to read leads!'; END IF;
 
-  -- Reviewer CANNOT read lead comments
   SELECT count(*) INTO v_count FROM public.item_comments WHERE id = v_lead_comment_id;
   IF v_count > 0 THEN RAISE EXCEPTION 'REQ 15 FAILED: Reviewer was able to read lead comments!'; END IF;
 
-  -- Reviewer CANNOT be mentioned on lead comments
   v_test_failed := false;
   BEGIN
     INSERT INTO public.comment_mentions (comment_id, mentioned_id)
@@ -342,17 +421,15 @@ BEGIN
 
 
   -- ============================================================
-  -- REQUIREMENT 16: ANONYMOUS USERS CANNOT ACCESS PROTECTED DATA
+  -- REQUIREMENT 16: ANONYMOUS USERS CANNOT ACCESS PROTECTED DATA OR MODIFY PROFILES
   -- ============================================================
   PERFORM set_config('role', 'anon', true);
   PERFORM set_config('request.jwt.claim.sub', '', true);
   PERFORM set_config('request.jwt.claim.role', 'anon', true);
 
-  -- Anon cannot SELECT items
   SELECT count(*) INTO v_count FROM public.items;
   IF v_count > 0 THEN RAISE EXCEPTION 'REQ 16 FAILED: Anonymous user was able to query items!'; END IF;
 
-  -- Anon cannot SELECT comments
   v_test_failed := false;
   BEGIN
     SELECT count(*) INTO v_count FROM public.item_comments;
@@ -369,12 +446,14 @@ BEGIN
   END;
   IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
 
-  -- Anon cannot modify profiles
   v_test_failed := false;
   BEGIN
-    UPDATE public.profiles SET role = 'admin' WHERE id = v_target_user_id;
-    v_test_failed := true;
-    v_failure_reason := 'REQ 16 FAILED: Anonymous user was able to modify profile row!';
+    UPDATE public.profiles SET role = 'admin', is_active = true WHERE id = v_target_user_id;
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    IF v_count > 0 THEN
+      v_test_failed := true;
+      v_failure_reason := 'REQ 16 FAILED: Anonymous user was able to modify profile row!';
+    END IF;
   EXCEPTION 
     WHEN insufficient_privilege OR raise_exception THEN
       v_test_failed := false;
@@ -384,18 +463,29 @@ BEGIN
   END;
   IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
 
+  PERFORM set_config('role', 'none', true);
+  SELECT role, is_active INTO v_role_val, v_active_val FROM public.profiles WHERE id = v_target_user_id;
+  IF v_role_val <> 'reviewer' OR v_active_val <> false THEN
+    RAISE EXCEPTION 'REQ 16 FAILED: Anonymous attempt mutated target profile DB state!';
+  END IF;
+
 
   -- ============================================================
-  -- REQUIREMENT 17: SERVICE ROLE OPERATIONS WORK AS INTENDED
+  -- REQUIREMENT 17: GENUINE SERVICE ROLE OPERATIONS WORK AS INTENDED
   -- ============================================================
   PERFORM set_config('role', 'service_role', true);
   PERFORM set_config('request.jwt.claim.role', 'service_role', true);
 
-  UPDATE public.profiles SET is_active = true WHERE id = v_target_user_id;
-  SELECT is_active INTO v_active_val FROM public.profiles WHERE id = v_target_user_id;
-  IF v_active_val <> true THEN
-    RAISE EXCEPTION 'REQ 17 FAILED: Service-role update was blocked!';
+  UPDATE public.profiles SET role = 'editor', is_active = true WHERE id = v_target_user_id;
+  PERFORM set_config('role', 'none', true);
+  SELECT role, is_active INTO v_role_val, v_active_val FROM public.profiles WHERE id = v_target_user_id;
+  IF v_role_val <> 'editor' OR v_active_val <> true THEN
+    RAISE EXCEPTION 'REQ 17 FAILED: Service-role update of protected fields did not persist!';
   END IF;
+
+  -- Restore target user via service_role
+  PERFORM set_config('role', 'service_role', true);
+  UPDATE public.profiles SET role = 'reviewer', is_active = false WHERE id = v_target_user_id;
 
 
   -- ============================================================
@@ -403,7 +493,6 @@ BEGIN
   -- ============================================================
   PERFORM set_config('role', 'none', true);
 
-  -- Lead reschedule creates change event notifying owner (Avani) and admins
   UPDATE public.leads 
   SET follow_up = CURRENT_DATE + interval '5 days'
   WHERE id = v_lead_id;
@@ -417,7 +506,6 @@ BEGIN
     RAISE EXCEPTION 'REQ 18 FAILED: Lead reschedule did not generate change event!';
   END IF;
 
-  -- Avani acknowledges change event
   PERFORM set_config('role', 'authenticated', true);
   PERFORM set_config('request.jwt.claim.sub', v_avani_id::text, true);
   PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
@@ -430,7 +518,6 @@ BEGIN
     RAISE EXCEPTION 'REQ 18 FAILED: Avani was unable to acknowledge change event!';
   END IF;
 
-  -- Lead status transition to On hold creates notifications
   PERFORM set_config('role', 'none', true);
   UPDATE public.leads 
   SET status = 'On hold', hold_reason = 'Client awaiting budget approval', resume_date = CURRENT_DATE + interval '10 days'
@@ -445,7 +532,6 @@ BEGIN
     RAISE EXCEPTION 'REQ 18 FAILED: Lead status transition to On hold did not generate notification!';
   END IF;
 
-  -- Server enforces now() on read_at timestamp
   PERFORM set_config('role', 'authenticated', true);
   PERFORM set_config('request.jwt.claim.sub', v_avani_id::text, true);
   UPDATE public.notifications 
@@ -459,14 +545,13 @@ BEGIN
 
 
   -- ============================================================
-  -- 19. ADVERSARIAL PRIVILEGE-BYPASS ATTEMPTS & TAMPERING TESTS
+  -- 19. ADVERSARIAL PRIVILEGE-BYPASS ATTEMPTS & DBA PROTECTED-COLUMN TESTS
   -- ============================================================
 
-  -- 19.1 Adversarial attempt: Authenticated user forges request.jwt.claim.role = 'service_role'
-  -- Target: Self-promotion by Avani (editor) on own profile (passes RLS USING, tests trigger directly)
+  -- 19.1 Forged request.jwt.claim.role = 'service_role' while authenticated (role change)
   PERFORM set_config('role', 'authenticated', true);
   PERFORM set_config('request.jwt.claim.sub', v_avani_id::text, true);
-  PERFORM set_config('request.jwt.claim.role', 'service_role', true); -- FORGED CUSTOM GUC
+  PERFORM set_config('request.jwt.claim.role', 'service_role', true);
 
   v_test_failed := false;
   BEGIN
@@ -482,13 +567,12 @@ BEGIN
   END;
   IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
 
-  -- 19.2 Adversarial attempt: Authenticated user forges request.jwt.claims JSON with role=service_role
-  -- Target: Self-promotion by Avani on own profile (passes RLS USING, tests trigger directly)
+  -- 19.2 Forged request.jwt.claims JSON with role=service_role while authenticated (both role & is_active!)
   PERFORM set_config('request.jwt.claims', '{"role": "service_role", "sub": "' || v_avani_id::text || '"}'::text, true);
 
   v_test_failed := false;
   BEGIN
-    UPDATE public.profiles SET role = 'admin' WHERE id = v_avani_id;
+    UPDATE public.profiles SET role = 'admin', is_active = false WHERE id = v_avani_id;
     v_test_failed := true;
     v_failure_reason := 'ADV 19.2 FAILED: Authenticated user bypassed trigger by forging request.jwt.claims JSON!';
   EXCEPTION 
@@ -500,13 +584,13 @@ BEGIN
   END;
   IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
 
-  -- 19.3 Adversarial attempt: Cross-user role modification with forged service_role claim
+  -- 19.3 Cross-user role & activation modification with forged service_role claim
   PERFORM set_config('request.jwt.claim.role', 'service_role', true);
   PERFORM set_config('request.jwt.claims', '{"role": "service_role", "sub": "' || v_avani_id::text || '"}'::text, true);
 
   v_test_failed := false;
   BEGIN
-    UPDATE public.profiles SET role = 'admin' WHERE id = v_target_user_id;
+    UPDATE public.profiles SET role = 'admin', is_active = true WHERE id = v_target_user_id;
     GET DIAGNOSTICS v_count = ROW_COUNT;
     IF v_count > 0 THEN
       v_test_failed := true;
@@ -521,12 +605,7 @@ BEGIN
   END;
   IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
 
-  SELECT role INTO v_role_val FROM public.profiles WHERE id = v_target_user_id;
-  IF v_role_val = 'admin' THEN
-    RAISE EXCEPTION 'ADV 19.3 FAILED: Target user role was elevated by non-admin with forged claim!';
-  END IF;
-
-  -- 19.4 Adversarial attempt: Inactive user forges service_role claim to self-activate
+  -- 19.4 Inactive user forges service_role claim to self-activate
   PERFORM set_config('request.jwt.claim.sub', v_inactive_id::text, true);
   PERFORM set_config('request.jwt.claim.role', 'service_role', true);
 
@@ -547,12 +626,7 @@ BEGIN
   END;
   IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
 
-  SELECT is_active INTO v_active_val FROM public.profiles WHERE id = v_inactive_id;
-  IF v_active_val = true THEN
-    RAISE EXCEPTION 'ADV 19.4 FAILED: Inactive user is active after forged attempt!';
-  END IF;
-
-  -- 19.5 Adversarial attempt: Authenticated user clears request.jwt.claim.sub (empty UID) to mimic DBA
+  -- 19.5 Authenticated caller clears UID to mimic DBA while running under authenticated role
   PERFORM set_config('role', 'authenticated', true);
   PERFORM set_config('request.jwt.claim.sub', '', true);
   PERFORM set_config('request.jwt.claim.role', '', true);
@@ -575,16 +649,38 @@ BEGIN
   END;
   IF v_test_failed THEN RAISE EXCEPTION '%', v_failure_reason; END IF;
 
-  -- 19.6 Direct DBA execution: Genuine psql / SQL Editor session (session_user = database owner, role = none)
+  -- Verify resulting DB states after all adversarial attempts
+  PERFORM set_config('role', 'none', true);
+  SELECT role, is_active INTO v_role_val, v_active_val FROM public.profiles WHERE id = v_avani_id;
+  IF v_role_val <> 'editor' OR v_active_val <> true THEN
+    RAISE EXCEPTION 'ADV 19.1/19.2 FAILED: Avani DB state altered! role=%, is_active=%', v_role_val, v_active_val;
+  END IF;
+  SELECT role, is_active INTO v_role_val, v_active_val FROM public.profiles WHERE id = v_target_user_id;
+  IF v_role_val <> 'reviewer' OR v_active_val <> false THEN
+    RAISE EXCEPTION 'ADV 19.3/19.5 FAILED: Target DB state altered! role=%, is_active=%', v_role_val, v_active_val;
+  END IF;
+  SELECT is_active INTO v_active_val FROM public.profiles WHERE id = v_inactive_id;
+  IF v_active_val <> false THEN
+    RAISE EXCEPTION 'ADV 19.4 FAILED: Inactive user activated!';
+  END IF;
+
+  -- 19.6 Direct DBA / database owner session modifying PROTECTED fields (role AND is_active!)
   PERFORM set_config('role', 'none', true);
   PERFORM set_config('request.jwt.claim.sub', '', true);
   PERFORM set_config('request.jwt.claim.role', '', true);
   PERFORM set_config('request.jwt.claims', '', true);
 
-  UPDATE public.profiles SET full_name = 'DBA Verified Update' WHERE id = v_target_user_id;
-  SELECT full_name INTO v_role_val FROM public.profiles WHERE id = v_target_user_id;
-  IF v_role_val <> 'DBA Verified Update' THEN
-    RAISE EXCEPTION 'ADV 19.6 FAILED: Direct DBA session was improperly blocked from updating profile!';
+  UPDATE public.profiles SET role = 'editor', is_active = true WHERE id = v_target_user_id;
+  SELECT role, is_active INTO v_role_val, v_active_val FROM public.profiles WHERE id = v_target_user_id;
+  IF v_role_val <> 'editor' OR v_active_val <> true THEN
+    RAISE EXCEPTION 'ADV 19.6 FAILED: Direct DBA session failed to update protected role/is_active! role=%, is_active=%', v_role_val, v_active_val;
+  END IF;
+
+  -- Restore target user back via DBA
+  UPDATE public.profiles SET role = 'reviewer', is_active = false WHERE id = v_target_user_id;
+  SELECT role, is_active INTO v_role_val, v_active_val FROM public.profiles WHERE id = v_target_user_id;
+  IF v_role_val <> 'reviewer' OR v_active_val <> false THEN
+    RAISE EXCEPTION 'ADV 19.6 FAILED: Direct DBA session failed to restore protected role/is_active!';
   END IF;
 
 
@@ -597,9 +693,9 @@ BEGIN
   DELETE FROM auth.users WHERE id IN (
     v_admin_id, v_avani_id, v_sanchit_id, v_reviewer_id,
     v_inactive_id, v_unprovisioned_id, v_forged_admin_id,
-    v_forged_active_id, v_plain_signup_id, v_bootstrap_id, v_target_user_id
+    v_forged_active_id, v_forged_complex_id, v_deactivated_editor_id, v_target_user_id
   );
 
-  RAISE NOTICE 'SUCCESS: ALL 18 SECURITY SUITE REQUIREMENTS + ADVERSARIAL BYPASS TESTS PASSED WITH RIGOROUS ENFORCEMENT.';
+  RAISE NOTICE 'SUCCESS: ALL 18 SECURITY SUITE REQUIREMENTS + ADVERSARIAL BYPASS & CONFLICT TESTS PASSED.';
 END;
 $$;

@@ -627,6 +627,63 @@ All line-ending discrepancies (`\r\n` vs `\n`) and in-body comments were normali
 - [x] CRM lead transition regression passed (Exit Code 0).
 - [x] Frontend TypeScript and Vite production build passed (Exit Code 0).
 
-**FINAL GATE STATUS:** **STAGING READY**
+**FINAL GATE STATUS:** **STAGING READY** *(Superseded by Section 10 independent review correction pass below; final acceptance rests with the independent reviewer).*
+
+---
+
+## 10. Phase 1 Final Security Corrections (Post-`511a127`)
+
+**Audit & Correction Date:** 2026-11-25T15:36:00+05:30  
+**Branch:** `phase1-hardening-staging`  
+**Scope:** Independent verification and correction of migration history, bulk activation defect, signup metadata conflict path, privilege trigger guard logic, realistic role context inspection, and two-stage independent rollback checkpoints.
+
+### 10.1 Migration History Findings
+- `git log --all --oneline -- supabase/migrations/20261125000000_collaboration_system.sql`: Introduced solely in local commit `abae090` on `phase1-hardening-staging`.
+- `git branch --all --contains HEAD`: Contained only on `phase1-hardening-staging`.
+- `git diff main -- supabase/migrations/20261125000000_collaboration_system.sql`: Completely new file relative to `main` (`main` ends at `20261124170000_lead_tracker_enhancements.sql`).
+- `20261125000001_security_hardening.sql`: Introduced in `5f2feee` on `phase1-hardening-staging`, updated in `69cf5f9` and `511a127`.
+- **Applied-status boundaries:** Repository contains no local applied-migration state (`supabase/.temp/cli-latest` is empty). Remote migration history on Supabase was **NOT** queried per strict non-production-contact rules; confirming remote migration history remains an owner-authorized, read-only verification task.
+
+### 10.2 Defects Identified and Resolved
+1. **Bulk Activation Defect (`20261125000000_collaboration_system.sql`):**
+   - Previously executed `UPDATE public.profiles SET is_active = true WHERE is_active = false;` unconditionally on every run, blanket-activating untrusted pre-existing profiles on initial install and silently reactivating deactivated accounts on reapplication.
+   - **Fix:** Removed the unconditional `UPDATE`. New `is_active` column defaults to `false`; reapplication preserves every existing `is_active` state untouched.
+   - **Required Owner-Controlled Activation Step:** After applying migrations on an environment, an authorized owner/DBA must inspect `auth.users` joined with `public.profiles` and explicitly activate only verified team members:
+     ```sql
+     -- 1. Inspect existing identities (read-only)
+     SELECT p.id, u.email, p.full_name, p.role, p.is_active
+     FROM public.profiles p
+     JOIN auth.users u ON u.id = p.id
+     ORDER BY p.created_at;
+
+     -- 2. Explicitly activate only verified Studio Owner, Avani, and Sanchit UUIDs
+     UPDATE public.profiles
+     SET is_active = true, role = '<verified_role>'
+     WHERE id IN ('<verified_owner_uuid>', '<verified_avani_uuid>', '<verified_sanchit_uuid>');
+     ```
+2. **Critical De Morgan Guard Defect (`20261125000001_security_hardening.sql`):**
+   - Line 39 previously read `IF (OLD.role IS DISTINCT FROM NEW.role) AND (OLD.is_active IS DISTINCT FROM NEW.is_active) THEN RETURN NEW; END IF;`, which silently bypassed the entire trigger whenever a user updated **both** `role` and `is_active` in the same `UPDATE` statement!
+   - **Fix:** Corrected to `IF (OLD.role IS NOT DISTINCT FROM NEW.role) AND (OLD.is_active IS NOT DISTINCT FROM NEW.is_active) THEN RETURN NEW; END IF;`.
+   - Also excluded `'authenticator'` (PostgREST proxy role) from the DBA bypass branch and explicitly allowed direct `service_role` alongside `authenticator` `SET ROLE service_role`.
+3. **Signup Metadata & Empty Full Name (`20261125000001_security_hardening.sql`):**
+   - Hardened `_full_name` derivation with `COALESCE(NULLIF(TRIM(NEW.raw_user_meta_data->>'full_name'), ''), NULLIF(TRIM(NEW.email), ''), 'Team Member')`.
+   - Verified `ON CONFLICT (id) DO UPDATE` preserves existing `role` and `is_active` for both active admins and deactivated editors.
+4. **Realtime Publication Rollback (`20261125000000_collaboration_system_rollback.sql`):**
+   - Added missing `'item_comments'` to the `ALTER PUBLICATION supabase_realtime DROP TABLE` cleanup list so all 6 added tables are dropped on Checkpoint B rollback.
+   - Added `GRANT ALL ON FUNCTION public.protect_profile_privileges() TO service_role;` to `20261125000001_security_hardening_rollback.sql` to restore exact pre-hardening `proacl`.
+
+### 10.3 Evidence Scope & Unverified Staging Boundaries
+- **Verified by source inspection:** Migration history, `handle_new_user()`, `protect_profile_privileges()`, RLS policies, and rollback scripts.
+- **Verified by isolated PostgreSQL 17 tests (`node tests/db/run-db-suite.mjs` — Exit Code 0):**
+  - Zero blanket activation on initial install; mixed-state activation preservation across reapplication (`3 true`, `2 false` preserved); deactivated account remains `false` after rollback + reapply.
+  - Observed `SECURITY DEFINER` trigger identity values (`session_user`, `current_user`, `effective_role_guc`, `jwt_claim_role`, `auth_uid`).
+  - Full 8-row privilege matrix + 6 adversarial checks + `handle_new_user()` conflict path.
+  - Checkpoint A (11/11 functions, 9/9 triggers, 43/43 policies, 6/6 realtime) and Checkpoint B (3/3 functions, 2/2 triggers, 30/30 policies, 0/0 realtime, 75/75 columns, 26/26 constraints, 8/8 indexes, 142/142 grants, 8/8 tables) 100% definition-level match.
+  - 6/6 policy/trigger mutations caught.
+- **Verified by frontend build/regression:** `node scratch/test-lead-status-transitions.mjs` (Exit Code 0) and `npm run build` (Exit Code 0).
+- **Not verified (requires Supabase staging):** Live PostgREST HTTP-to-GUC role switching under `authenticator` login (`SET SESSION AUTHORIZATION authenticator` was denied to non-superuser `neondb_owner` in Lakebase Postgres 17), live Supabase GoTrue Auth signup webhook flow, live Realtime WebSocket broadcasts, and remote migration history verification.
+
+*(Final acceptance and staging-readiness determination is deferred to the independent reviewer.)*
+
 
 

@@ -9,14 +9,12 @@
 -- 1. HARDEN WORKSPACE MEMBERSHIP: profiles.is_active & HELPER FUNCTIONS
 -- ************************************************************
 
--- 1.1 Add approval/active flag on public.profiles (default false for self-signups)
+-- 1.1 Add approval/active flag on public.profiles (default false for self-signups and unverified accounts)
+-- NOTE: No blanket backfill UPDATE is executed here. Existing profiles default to is_active = false
+-- until an authorized owner/DBA explicitly activates verified studio members. If is_active already
+-- exists (e.g., on reapplication), every existing is_active value is preserved untouched.
 ALTER TABLE public.profiles 
   ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT false;
-
--- 1.2 Backfill existing workspace profiles to active so legitimate members keep access
-UPDATE public.profiles 
-SET is_active = true 
-WHERE is_active = false;
 
 -- 1.3 Harden user_role(): Returns explicit role only if user has active profile; NULL otherwise
 CREATE OR REPLACE FUNCTION public.user_role()
