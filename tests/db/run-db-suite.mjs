@@ -537,6 +537,72 @@ async function run() {
     }
     console.log(`✓ VERIFIED [Shipped Allowlist]: Unknown role neondb_owner DENIED protected column change (${shippedDenyDbaRes.error.message}).`);
 
+    // Verify EXECUTE on public.trusted_maintenance_roles() is restricted to service_role only,
+    // and that protect_profile_privileges() still permits active authenticated admin updates.
+    const allowlistExecAclRes = await executeSingleSql(`
+      DO $$
+      DECLARE
+        v_role_val TEXT;
+        v_active_val BOOLEAN;
+      BEGIN
+        IF has_function_privilege('authenticated', 'public.trusted_maintenance_roles()', 'EXECUTE') THEN
+          RAISE EXCEPTION 'EXECUTE LEAK: authenticated must NOT have EXECUTE on public.trusted_maintenance_roles()';
+        END IF;
+        IF has_function_privilege('anon', 'public.trusted_maintenance_roles()', 'EXECUTE') THEN
+          RAISE EXCEPTION 'EXECUTE LEAK: anon must NOT have EXECUTE on public.trusted_maintenance_roles()';
+        END IF;
+        IF NOT has_function_privilege('service_role', 'public.trusted_maintenance_roles()', 'EXECUTE') THEN
+          RAISE EXCEPTION 'EXECUTE MISSING: service_role must have EXECUTE on public.trusted_maintenance_roles()';
+        END IF;
+
+        -- Direct invocation under authenticated must fail with insufficient_privilege
+        BEGIN
+          SET LOCAL ROLE authenticated;
+          PERFORM public.trusted_maintenance_roles();
+          RAISE EXCEPTION 'EXECUTE LEAK: authenticated invoked public.trusted_maintenance_roles() directly!';
+        EXCEPTION WHEN insufficient_privilege THEN
+          RESET ROLE;
+        END;
+
+        -- Direct invocation under anon must fail with insufficient_privilege
+        BEGIN
+          SET LOCAL ROLE anon;
+          PERFORM public.trusted_maintenance_roles();
+          RAISE EXCEPTION 'EXECUTE LEAK: anon invoked public.trusted_maintenance_roles() directly!';
+        EXCEPTION WHEN insufficient_privilege THEN
+          RESET ROLE;
+        END;
+
+        -- Active authenticated admin update through protect_profile_privileges() (SECURITY DEFINER) must still succeed
+        SET LOCAL ROLE authenticated;
+        PERFORM set_config('request.jwt.claim.sub', '${v_owner_id}', true);
+        PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+
+        UPDATE public.profiles
+           SET role = 'reviewer', is_active = true
+         WHERE id = '${v_unverified_id}'::uuid;
+
+        SELECT role, is_active INTO v_role_val, v_active_val
+          FROM public.profiles
+         WHERE id = '${v_unverified_id}'::uuid;
+
+        IF v_role_val <> 'reviewer' OR v_active_val <> true THEN
+          RAISE EXCEPTION 'ADMIN TRIGGER REGRESSION: expected role=reviewer, is_active=true; got role=%, is_active=%', v_role_val, v_active_val;
+        END IF;
+
+        -- Restore fixture state as admin
+        UPDATE public.profiles
+           SET role = 'editor', is_active = false
+         WHERE id = '${v_unverified_id}'::uuid;
+
+        RESET ROLE;
+      END $$;
+    `);
+    if (!allowlistExecAclRes.ok) {
+      throw new Error(`TRUSTED_MAINTENANCE_ROLES ACL/ADMIN TRIGGER VERIFICATION FAILED: ${JSON.stringify(allowlistExecAclRes.error)}`);
+    }
+    console.log('✓ VERIFIED [Allowlist ACL + Admin Trigger]: authenticated & anon denied EXECUTE on trusted_maintenance_roles() (SQLSTATE 42501); active authenticated admin still updates role & is_active via protect_profile_privileges().');
+
     // Test-only override with loud warning log
     const shippedAllowlistStmt = extractStatement(hardeningSql, 'CREATE OR REPLACE FUNCTION public.trusted_maintenance_roles()', 'shipped-allowlist');
     const testAllowlistStmt = replaceExactlyOnce(

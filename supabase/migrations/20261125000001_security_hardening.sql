@@ -25,8 +25,8 @@ RETURNS TEXT[] AS $$
   SELECT ARRAY['postgres', 'supabase_admin']::TEXT[];
 $$ LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp;
 
-REVOKE ALL ON FUNCTION public.trusted_maintenance_roles() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.trusted_maintenance_roles() TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.trusted_maintenance_roles() FROM PUBLIC, authenticated, anon;
+GRANT EXECUTE ON FUNCTION public.trusted_maintenance_roles() TO service_role;
 
 -- Redesigned around kernel-enforced execution context rather than client-modifiable custom session settings:
 -- 1. Direct database administration context (SQL Editor, migrations, psql, DBA session):
