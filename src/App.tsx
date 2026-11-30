@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
-import { useAuth } from '@/hooks/useAuth';
+import { useAuth, canAccessRoute } from '@/hooks/useAuth';
 import { useContentStudio, getLeadMetaCache } from '@/hooks/useContentStudio';
 import { useTheme } from '@/hooks/useTheme';
 import { AuthView } from '@/components/AuthView';
@@ -21,12 +21,38 @@ function ContentStudioApp() {
   const routeMatch = location.pathname.match(/^\/items\/([^/]+)/);
   const routeItemId = routeMatch ? decodeURIComponent(routeMatch[1]) : null;
 
-  const { user, profile, signOut, isSupabaseConfigured, canWrite, isAdmin, isReviewer, isPendingApproval, loading: authLoading } = useAuth();
+  const {
+    user,
+    profile,
+    profileError,
+    signOut,
+    refreshProfile,
+    isSupabaseConfigured,
+    isDemoMode,
+    isActive,
+    isPendingApproval,
+    isActivationUnknown,
+    hasProfileError,
+    role,
+    canWrite,
+    canComment,
+    canDelete,
+    canAccessStudio,
+    canAccessLeads,
+    isAdmin,
+    loading: authLoading,
+  } = useAuth();
   const { theme, toggleTheme } = useTheme();
-  const [demoMode, setDemoMode] = useState(!isSupabaseConfigured);
-  const studio = useContentStudio(user?.id);
+  const studio = useContentStudio(user?.id, {
+    enabled: canAccessStudio,
+    canAccessLeads,
+    canWrite,
+    canComment,
+    canDelete,
+  });
 
   const [localItems, setLocalItems] = useState<Item[]>(() => {
+    if (isSupabaseConfigured) return [];
     try {
       const stored = sessionStorage.getItem('aspire-items');
       if (stored) {
@@ -42,6 +68,7 @@ function ContentStudioApp() {
   });
 
   const [localLeads, setLocalLeads] = useState<Lead[]>(() => {
+    if (isSupabaseConfigured) return [];
     try {
       const stored = localStorage.getItem('aspire-leads');
       const metaCache = getLeadMetaCache();
@@ -73,12 +100,19 @@ function ContentStudioApp() {
   });
 
   useEffect(() => {
+    if (!isDemoMode) return;
     try {
       localStorage.setItem('aspire-leads', JSON.stringify(localLeads));
     } catch {
       // Ignored
     }
-  }, [localLeads]);
+  }, [localLeads, isDemoMode]);
+
+  useEffect(() => {
+    if (isSupabaseConfigured && !canAccessLeads) {
+      setLocalLeads([]);
+    }
+  }, [isSupabaseConfigured, canAccessLeads]);
 
   const [selectedId, setSelectedId] = useState<string | null>(routeItemId);
   const [month, setMonth] = useState('2026-11');
@@ -102,16 +136,28 @@ function ContentStudioApp() {
   });
   const [search, setSearch] = useState('');
 
-  const isConnected = isSupabaseConfigured && Boolean(user) && !studio.dbTablesMissing;
-  const items = isConnected && studio.isLoaded ? studio.items : localItems;
-  const leads = isConnected && studio.isLoaded && !studio.dbTablesMissing ? studio.leads : localLeads;
+  const isConnected = isSupabaseConfigured && Boolean(user) && canAccessStudio && !studio.dbTablesMissing;
+  const items = canAccessStudio
+    ? isConnected && studio.isLoaded
+      ? studio.items
+      : isDemoMode || studio.dbTablesMissing
+        ? localItems
+        : []
+    : [];
+  const leads = canAccessLeads
+    ? isConnected && studio.isLoaded && !studio.dbTablesMissing
+      ? studio.leads
+      : isDemoMode || studio.dbTablesMissing
+        ? localLeads
+        : []
+    : [];
 
   // Keep local leads in sync when cloud leads are loaded
   useEffect(() => {
-    if (isConnected && studio.isLoaded && studio.leads.length > 0) {
+    if (isConnected && canAccessLeads && studio.isLoaded && studio.leads.length > 0) {
       setLocalLeads(studio.leads);
     }
-  }, [isConnected, studio.isLoaded, studio.leads]);
+  }, [isConnected, canAccessLeads, studio.isLoaded, studio.leads]);
 
   // Sync selectedId with route parameter if present
   useEffect(() => {
@@ -121,10 +167,10 @@ function ContentStudioApp() {
   }, [routeItemId]);
 
   useEffect(() => {
-    if (!isConnected) {
+    if (isDemoMode) {
       sessionStorage.setItem('aspire-items', JSON.stringify(items));
     }
-  }, [items, isConnected]);
+  }, [items, isDemoMode]);
 
   useEffect(() => {
     if (!toast) return;
@@ -151,6 +197,7 @@ function ContentStudioApp() {
   ).length;
 
   const updateItem = (id: string, patch: Partial<Item>) => {
+    if (!canWrite) return;
     setLocalItems((v) => v.map((i) => (i.id === id ? { ...i, ...patch } : i)));
     if (isConnected) {
       studio.updateItem(id, patch);
@@ -158,6 +205,7 @@ function ContentStudioApp() {
   };
 
   const updateCopy = (id: string, key: keyof Item['copy'], value: string) => {
+    if (!canWrite) return;
     setLocalItems((v) => v.map((i) => (i.id === id ? { ...i, copy: { ...i.copy, [key]: value } } : i)));
     if (isConnected) {
       studio.updateCopy(id, key, value);
@@ -165,26 +213,32 @@ function ContentStudioApp() {
   };
 
   const deleteItem = async (id: string) => {
-    setLocalItems((v) => v.filter((i) => i.id !== id));
-    handleCloseDrawer();
+    if (!canDelete) return;
     if (isConnected) {
       try {
         await studio.deleteItem(id);
+        setLocalItems((v) => v.filter((i) => i.id !== id));
+        handleCloseDrawer();
         setToast('Item deleted.');
       } catch {
         setToast('Failed to delete item.');
       }
     } else {
+      setLocalItems((v) => v.filter((i) => i.id !== id));
+      handleCloseDrawer();
       setToast('Item deleted.');
     }
   };
 
   const openNew = async (preset?: Partial<Item>) => {
+    if (!canWrite) return;
     if (isConnected) {
       const created = await studio.createItem(preset);
       if (created) {
         setSelectedId(created.id);
         navigate(`/items/${created.id}`);
+      } else {
+        setToast('Failed to create item.');
       }
     } else {
       const base = makeItem(
@@ -202,6 +256,7 @@ function ContentStudioApp() {
   };
 
   const duplicate = (item: Item, nextMonth = false) => {
+    if (!canWrite) return;
     const nextDate = nextMonth
       ? `${String(Number(item.date.slice(0, 4)) + (item.date.slice(5, 7) === '12' ? 1 : 0))}-${String(item.date.slice(5, 7) === '12' ? 1 : Number(item.date.slice(5, 7)) + 1).padStart(2, '0')}-${item.date.slice(8)}`
       : item.date;
@@ -222,6 +277,7 @@ function ContentStudioApp() {
   };
 
   const generatePlan = () => {
+    if (!canWrite) return;
     const [y, m] = plannerMonth.split('-').map(Number);
     const valid = Array.from({ length: new Date(y, m, 0).getDate() }, (_, i) => i + 1).filter((d) =>
       [1, 3, 5, 6].includes(new Date(y, m - 1, d).getDay())
@@ -320,8 +376,8 @@ function ContentStudioApp() {
     );
   }
 
-  if (isSupabaseConfigured && !user && !demoMode) {
-    return <AuthView onBypassDemo={() => setDemoMode(true)} />;
+  if (isSupabaseConfigured && !user) {
+    return <AuthView />;
   }
 
   if (isSupabaseConfigured && user && isPendingApproval) {
@@ -358,11 +414,68 @@ function ContentStudioApp() {
     );
   }
 
+  if (isSupabaseConfigured && user && !canAccessStudio) {
+    const title = isActivationUnknown
+      ? 'WORKSPACE ACCESS UNVERIFIED'
+      : hasProfileError
+        ? 'PROFILE VERIFICATION FAILED'
+        : 'WORKSPACE ROLE UNRECOGNIZED';
+    const message = isActivationUnknown
+      ? `Your account (${user.email || 'signed-in user'}) could not be verified because workspace activation status is missing from your profile. Contact an Aspire World administrator to verify your account status.`
+      : hasProfileError
+        ? `We could not verify your workspace profile for ${user.email || 'your account'}${profileError ? ` (${profileError})` : ''}. Studio access remains locked until verification succeeds.`
+        : `Your account (${user.email || 'signed-in user'}) does not have a valid studio role assigned. Contact an Aspire World administrator.`;
+
+    return (
+      <div className="drawer-backdrop" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <div
+          style={{
+            background: 'var(--surface)',
+            border: '1px solid var(--line)',
+            borderRadius: '4px',
+            maxWidth: '28rem',
+            padding: 'var(--space-5)',
+            textAlign: 'center',
+            boxShadow: '0 20px 40px rgba(0,0,0,0.8)',
+          }}
+        >
+          <img src="/aspire-globe.svg" alt="Aspire World" style={{ width: '3rem', height: '3rem', margin: '0 auto var(--space-2)' }} />
+          <h2 style={{ fontFamily: 'Bebas Neue', fontSize: '2rem', letterSpacing: '0.04em', margin: '0 0 var(--space-2) 0' }}>
+            {title}
+          </h2>
+          <p style={{ color: 'var(--grey)', fontSize: '0.85rem', lineHeight: 1.5, marginBottom: 'var(--space-4)' }}>
+            {message}
+          </p>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+            <button
+              type="button"
+              onClick={refreshProfile}
+              className="btn btn-primary"
+              style={{ width: '100%', fontSize: '0.8rem', padding: '0.5rem' }}
+            >
+              RETRY VERIFICATION
+            </button>
+            <button
+              type="button"
+              onClick={signOut}
+              className="btn btn-secondary"
+              style={{ width: '100%', fontSize: '0.8rem', padding: '0.5rem' }}
+            >
+              SIGN OUT / SWITCH ACCOUNT
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const displayName = profile?.full_name || (user?.email ? user.email.split('@')[0] : 'Team Member');
   const displayInitials = profile?.avatar_initials || (displayName ? displayName.slice(0, 2).toUpperCase() : 'AW');
-  const displayRole = user
-    ? getUserDesignation(displayName, profile?.role, user.email)
-    : 'DEMO';
+  const displayRole = isDemoMode
+    ? 'DEMO'
+    : isActive && role
+      ? getUserDesignation(displayName, role, user?.email)
+      : 'UNVERIFIED';
 
   return (
     <AppLayout
@@ -370,11 +483,11 @@ function ContentStudioApp() {
       avatarInitials={displayInitials}
       roleTitle={displayRole}
       onSignOut={user ? signOut : undefined}
-      onNewItem={() => openNew()}
+      onNewItem={canWrite ? () => openNew() : undefined}
       toast={toast}
       theme={theme}
       onToggleTheme={toggleTheme}
-      isReviewer={isReviewer}
+      canAccessLeads={canAccessLeads}
     >
       {isConnected && !studio.isLoaded ? (
         <div
@@ -426,9 +539,10 @@ function ContentStudioApp() {
               setFiltersOpen={setFiltersOpen}
               ready={ready}
               onOpen={handleOpenItem}
-              onMove={(id, date) => updateItem(id, { date })}
-              onNew={() => openNew()}
+              onMove={(id, date) => canWrite && updateItem(id, { date })}
+              onNew={() => canWrite && openNew()}
               teamMembers={studio.teamMembers}
+              canWrite={canWrite}
             />
           }
         />
@@ -445,9 +559,10 @@ function ContentStudioApp() {
               setFiltersOpen={setFiltersOpen}
               ready={ready}
               onOpen={handleOpenItem}
-              onMove={(id, date) => updateItem(id, { date })}
-              onNew={() => openNew()}
+              onMove={(id, date) => canWrite && updateItem(id, { date })}
+              onNew={() => canWrite && openNew()}
               teamMembers={studio.teamMembers}
+              canWrite={canWrite}
             />
           }
         />
@@ -457,7 +572,8 @@ function ContentStudioApp() {
             <BoardView
               items={items.filter((i) => i.date.startsWith(month))}
               onOpen={handleOpenItem}
-              onStatus={(id, status) => updateItem(id, { status })}
+              onStatus={(id, status) => canWrite && updateItem(id, { status })}
+              canWrite={canWrite}
             />
           }
         />
@@ -467,7 +583,9 @@ function ContentStudioApp() {
             <ReferenceView
               search={search}
               setSearch={setSearch}
+              canWrite={canWrite}
               onUse={(ref: ReferenceItem) => {
+                if (!canWrite) return;
                 const target = items[0];
                 if (target) {
                   updateItem(target.id, { references: [...target.references, ref] });
@@ -480,7 +598,12 @@ function ContentStudioApp() {
         />
         <Route
           path="/templates"
-          element={<TemplatesView onUse={(template: Partial<Item>) => openNew(template)} />}
+          element={
+            <TemplatesView
+              canWrite={canWrite}
+              onUse={(template: Partial<Item>) => canWrite && openNew(template)}
+            />
+          }
         />
         <Route
           path="/planner"
@@ -493,78 +616,91 @@ function ContentStudioApp() {
               counts={plannerCounts}
               setCounts={setPlannerCounts}
               onGenerate={generatePlan}
+              canWrite={canWrite}
             />
           }
         />
         <Route
           path="/leads"
           element={
-            isReviewer ? (
-              <Navigate to="/calendar" replace />
-            ) : (
+            canAccessRoute({ canAccessStudio, canAccessLeads }, '/leads') ? (
               <LeadsView
                 leads={leads}
                 setLeads={setLocalLeads}
                 teamMembers={studio.teamMembers}
-                currentUser={profile?.full_name || user?.email?.split('@')[0] || 'Akshay Kumar'}
+                currentUser={displayName}
+                canWrite={canWrite}
+                canDelete={canDelete}
                 setToast={setToast}
                 onAddLead={async () => {
-                const currentUserName = profile?.full_name || 'Akshay Kumar';
-                const newFallbackLead: Lead = {
-                  id: `l${Date.now()}`,
-                  date: new Date().toISOString().slice(0, 10),
-                  source: 'Organic',
-                  name: 'New lead',
-                  contact: '',
-                  service: '',
-                  budget: '',
-                  status: 'New',
-                  followUp: '',
-                  owner: currentUserName,
-                  ownerId: user?.id || null,
-                  holdReason: '',
-                  resumeDate: '',
-                  activityLog: [
-                    {
-                      id: `act_${Date.now()}`,
-                      timestamp: new Date().toISOString(),
-                      author: currentUserName,
-                      action: 'Lead created',
-                      type: 'note',
-                    },
-                  ],
-                };
+                  if (!canAccessLeads || !canWrite) return;
+                  const newFallbackLead: Lead = {
+                    id: `l${Date.now()}`,
+                    date: new Date().toISOString().slice(0, 10),
+                    source: 'Organic',
+                    name: 'New lead',
+                    contact: '',
+                    service: '',
+                    budget: '',
+                    status: 'New',
+                    followUp: '',
+                    owner: displayName,
+                    ownerId: user?.id || null,
+                    holdReason: '',
+                    resumeDate: '',
+                    activityLog: [
+                      {
+                        id: `act_${Date.now()}`,
+                        timestamp: new Date().toISOString(),
+                        author: displayName,
+                        action: 'Lead created',
+                        type: 'note',
+                      },
+                    ],
+                  };
 
-                if (isConnected) {
-                  try {
-                    await studio.addLead();
-                    setToast('Lead added.');
-                  } catch (err: any) {
+                  if (isConnected) {
+                    try {
+                      const created = await studio.addLead();
+                      if (created) {
+                        setToast('Lead added.');
+                      }
+                    } catch (err: any) {
+                      setToast(`Failed to add lead: ${err?.message || 'Database error'}`);
+                    }
+                  } else {
                     setLocalLeads((prev) => [...prev, newFallbackLead]);
-                    setToast('Saved locally.');
+                    setToast('Lead added.');
                   }
-                } else {
-                  setLocalLeads((prev) => [...prev, newFallbackLead]);
-                  setToast('Lead added.');
-                }
-              }}
-              onUpdateLead={async (leadId, patch) => {
-                setLocalLeads((prev) => prev.map((l) => (l.id === leadId ? { ...l, ...patch } : l)));
-                if (isConnected) {
-                  await studio.updateLead(leadId, patch);
-                }
-              }}
-              onDeleteLead={(leadId) => {
-                setLocalLeads((prev) => prev.filter((l) => l.id !== leadId));
-                if (isConnected) {
-                  studio.deleteLead(leadId);
-                }
-                setToast('Lead removed.');
-              }}
-            />
-          )
-        }
-      />
+                }}
+                onUpdateLead={async (leadId, patch) => {
+                  if (!canAccessLeads || !canWrite) return;
+                  if (isConnected) {
+                    await studio.updateLead(leadId, patch);
+                  }
+                  setLocalLeads((prev) => prev.map((l) => (l.id === leadId ? { ...l, ...patch } : l)));
+                }}
+                onDeleteLead={async (leadId) => {
+                  if (!canAccessLeads || !canDelete) return;
+                  if (isConnected) {
+                    try {
+                      await studio.deleteLead(leadId);
+                      setLocalLeads((prev) => prev.filter((l) => l.id !== leadId));
+                      setToast('Lead removed.');
+                    } catch (err: any) {
+                      setToast(`Failed to remove lead: ${err?.message || 'Database error'}`);
+                    }
+                  } else {
+                    setLocalLeads((prev) => prev.filter((l) => l.id !== leadId));
+                    setToast('Lead removed.');
+                  }
+                }}
+              />
+            ) : (
+              <Navigate to="/calendar" replace />
+            )
+          }
+        />
         <Route path="*" element={<Navigate to="/calendar" replace />} />
       </Routes>
       )}
@@ -582,8 +718,13 @@ function ContentStudioApp() {
           setToast={setToast}
           currentUserName={displayName}
           canWrite={canWrite}
+          canComment={canComment}
           isAdmin={isAdmin}
+          canDelete={canDelete}
           onUploadAsset={async (file, version) => {
+            if (!canWrite) {
+              throw new Error('Unauthorized: write permission required.');
+            }
             if (isConnected) {
               const res = await studio.uploadAsset(selected.id, file, version);
               setToast(`Uploaded ${res.name} (${version.toUpperCase()})`);
@@ -606,6 +747,9 @@ function ContentStudioApp() {
             }
           }}
           onDeleteAsset={async (assetId, storagePath) => {
+            if (!canDelete) {
+              throw new Error('Unauthorized: delete permission required.');
+            }
             if (isConnected) {
               await studio.removeAsset(selected.id, assetId, storagePath);
               setToast('Asset deleted.');
@@ -617,6 +761,7 @@ function ContentStudioApp() {
             }
           }}
           onAddComment={(text) => {
+            if (!canComment) return;
             const author = profile?.full_name || (user?.email ? user.email.split('@')[0] : 'Team Member');
             if (isConnected) {
               studio.addComment(selected.id, text, author);

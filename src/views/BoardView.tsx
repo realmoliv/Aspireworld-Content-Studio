@@ -6,9 +6,10 @@ interface BoardViewProps {
   items: Item[];
   onOpen: (id: string) => void;
   onStatus: (id: string, status: Status) => void;
+  canWrite?: boolean;
 }
 
-export function BoardView({ items, onOpen, onStatus }: BoardViewProps) {
+export function BoardView({ items, onOpen, onStatus, canWrite = false }: BoardViewProps) {
   return (
     <>
       <SectionTitle
@@ -21,8 +22,12 @@ export function BoardView({ items, onOpen, onStatus }: BoardViewProps) {
           <section
             className="board-column"
             key={status}
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => onStatus(e.dataTransfer.getData('item-id'), status)}
+            onDragOver={(e) => {
+              if (canWrite) e.preventDefault();
+            }}
+            onDrop={(e) => {
+              if (canWrite) onStatus(e.dataTransfer.getData('item-id'), status);
+            }}
           >
             <header>
               <span>0{index + 1}</span>
@@ -35,8 +40,14 @@ export function BoardView({ items, onOpen, onStatus }: BoardViewProps) {
                 .map((item) => (
                   <button
                     key={item.id}
-                    draggable
-                    onDragStart={(e) => e.dataTransfer.setData('item-id', item.id)}
+                    draggable={canWrite}
+                    onDragStart={(e) => {
+                      if (!canWrite) {
+                        e.preventDefault();
+                        return;
+                      }
+                      e.dataTransfer.setData('item-id', item.id);
+                    }}
                     className="board-card"
                     onClick={() => onOpen(item.id)}
                   >

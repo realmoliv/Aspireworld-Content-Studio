@@ -87,8 +87,8 @@ export function SectionTitle({ eyebrow, title, action }: SectionTitleProps) {
 interface EmptyProps {
   title: string;
   text: string;
-  action: string;
-  onClick: () => void;
+  action?: string;
+  onClick?: () => void;
 }
 
 export function Empty({ title, text, action, onClick }: EmptyProps) {
@@ -97,7 +97,7 @@ export function Empty({ title, text, action, onClick }: EmptyProps) {
       <span className="empty-index">00</span>
       <h2>{title}</h2>
       <p>{text}</p>
-      <Button onClick={onClick}>{action}</Button>
+      {action && onClick && <Button onClick={onClick}>{action}</Button>}
     </div>
   );
 }

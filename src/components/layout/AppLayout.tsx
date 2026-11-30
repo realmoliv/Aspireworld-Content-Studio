@@ -14,7 +14,7 @@ interface AppLayoutProps {
   toast?: string;
   theme?: Theme;
   onToggleTheme?: () => void;
-  isReviewer?: boolean;
+  canAccessLeads?: boolean;
 }
 
 export function AppLayout({
@@ -27,7 +27,7 @@ export function AppLayout({
   toast,
   theme,
   onToggleTheme,
-  isReviewer = false,
+  canAccessLeads = false,
 }: AppLayoutProps) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -42,9 +42,9 @@ export function AppLayout({
     ['/leads', 'Lead tracker'],
   ] as const;
 
-  const nav = isReviewer 
-    ? baseNav.filter(([path]) => path !== '/leads')
-    : baseNav;
+  const nav = canAccessLeads
+    ? baseNav
+    : baseNav.filter(([path]) => path !== '/leads');
 
   const currentPath = location.pathname === '/' ? '/calendar' : location.pathname;
 

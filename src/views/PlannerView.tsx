@@ -11,6 +11,7 @@ interface PlannerViewProps {
   counts: Record<Pillar, number>;
   setCounts: React.Dispatch<React.SetStateAction<Record<Pillar, number>>>;
   onGenerate: () => void;
+  canWrite?: boolean;
 }
 
 export function PlannerView({
@@ -21,6 +22,7 @@ export function PlannerView({
   counts,
   setCounts,
   onGenerate,
+  canWrite = false,
 }: PlannerViewProps) {
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
 
@@ -70,12 +72,16 @@ export function PlannerView({
                     <strong>{p}</strong>
                     <div>
                       <Button
-                        onClick={() => setCounts({ ...counts, [p]: Math.max(0, counts[p] - 1) })}
+                        disabled={!canWrite}
+                        onClick={() => canWrite && setCounts({ ...counts, [p]: Math.max(0, counts[p] - 1) })}
                       >
                         −
                       </Button>
                       <span>{counts[p]}</span>
-                      <Button onClick={() => setCounts({ ...counts, [p]: counts[p] + 1 })}>
+                      <Button
+                        disabled={!canWrite}
+                        onClick={() => canWrite && setCounts({ ...counts, [p]: counts[p] + 1 })}
+                      >
                         +
                       </Button>
                     </div>
@@ -124,7 +130,11 @@ export function PlannerView({
                   <span>MONTH</span>
                 </div>
               </div>
-              <Button variant="primary" onClick={onGenerate}>
+              <Button
+                variant="primary"
+                disabled={!canWrite}
+                onClick={() => canWrite && onGenerate()}
+              >
                 GENERATE MONTH
               </Button>
             </>

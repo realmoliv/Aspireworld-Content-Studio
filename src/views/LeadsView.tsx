@@ -16,6 +16,8 @@ interface LeadsViewProps {
   setLeads: React.Dispatch<React.SetStateAction<Lead[]>>;
   teamMembers?: TeamMember[];
   currentUser?: string;
+  canWrite?: boolean;
+  canDelete?: boolean;
   setToast?: (msg: string) => void;
   onAddLead?: () => void;
   onUpdateLead?: (leadId: string, patch: Partial<Lead>) => Promise<void> | void;
@@ -76,7 +78,9 @@ export function LeadsView({
   leads,
   setLeads,
   teamMembers = [],
-  currentUser = 'Akshay',
+  currentUser = 'Team Member',
+  canWrite = false,
+  canDelete = false,
   setToast,
   onAddLead,
   onUpdateLead,
@@ -216,6 +220,7 @@ export function LeadsView({
   };
 
   const add = () => {
+    if (!canWrite) return;
     if (onAddLead) {
       onAddLead();
     } else {
@@ -245,6 +250,7 @@ export function LeadsView({
   };
 
   const update = async (id: string, patch: Partial<Lead>) => {
+    if (!canWrite) return;
     if (onUpdateLead) {
       await onUpdateLead(id, patch);
     }
@@ -268,6 +274,7 @@ export function LeadsView({
 
   // Open Hold Lead Modal
   const openHoldModal = (lead: Lead) => {
+    if (!canWrite) return;
     const defaultDate = lead.followUp && lead.followUp >= getTodayDate() ? lead.followUp : getOffsetDate(7);
     const isKnownReason = lead.holdReason && (holdReasons as readonly string[]).includes(lead.holdReason);
     const initialReason = lead.holdReason ? (isKnownReason ? lead.holdReason : 'Other / Custom') : 'Budget';
@@ -292,6 +299,7 @@ export function LeadsView({
 
   // Open Resume Lead Modal
   const openResumeModal = (lead: Lead) => {
+    if (!canWrite) return;
     const candidate = lead.previousStatus && lead.previousStatus !== 'On hold' ? lead.previousStatus : 'Qualified';
     setResumeStatus(candidate);
     setResumeModalLead(lead);
@@ -320,7 +328,7 @@ export function LeadsView({
 
   // Status Change Handler (Poka-Yoke transition safeguarding)
   const handleStatusChange = async (lead: Lead, newStatus: string) => {
-    if (lead.status === newStatus) return;
+    if (!canWrite || lead.status === newStatus) return;
 
     if (newStatus === 'On hold') {
       openHoldModal(lead);
@@ -380,7 +388,7 @@ export function LeadsView({
 
   // Confirm On Hold Modal Submission with Single Source of Truth synchronization
   const confirmOnHold = async () => {
-    if (!onHoldModalLead || isHoldSubmitting) return;
+    if (!canWrite || !onHoldModalLead || isHoldSubmitting) return;
 
     if (!validateHoldForm()) {
       return;
@@ -424,7 +432,7 @@ export function LeadsView({
 
   // Confirm Resume Lead (Restores active pipeline state)
   const confirmResumeLead = async () => {
-    if (!resumeModalLead || isResumeSubmitting) return;
+    if (!canWrite || !resumeModalLead || isResumeSubmitting) return;
 
     setIsResumeSubmitting(true);
     const targetStatus = resumeStatus || resumeModalLead.previousStatus || 'Qualified';
@@ -458,7 +466,7 @@ export function LeadsView({
 
   // Confirm Call Booked Modal
   const confirmCallBooked = async () => {
-    if (!callBookedModalLead) return;
+    if (!canWrite || !callBookedModalLead) return;
     if (!callBookedDate) {
       setCallBookedError('Call date is required.');
       return;
@@ -491,7 +499,7 @@ export function LeadsView({
 
   // Date Change Handler
   const confirmDateChange = async () => {
-    if (!dateChangeModal) return;
+    if (!canWrite || !dateChangeModal) return;
     const { lead, newDate, oldDate } = dateChangeModal;
     const effectiveReason = customDateReason.trim() || selectedDateReason;
     const formattedOld = formatLeadDate(oldDate);
@@ -515,6 +523,7 @@ export function LeadsView({
   };
 
   const handleFollowUpChange = async (lead: Lead, newDate: string) => {
+    if (!canWrite) return;
     const oldDate = lead.followUp || '';
     if (newDate === oldDate) return;
 
@@ -544,6 +553,7 @@ export function LeadsView({
 
   // Owner Change
   const handleOwnerChange = (lead: Lead, newOwner: string, newOwnerId: string | null) => {
+    if (!canWrite) return;
     const actionText = `${currentUser} assigned lead to ${newOwner || 'Unassigned'}`;
     const newLog = logActivity(lead, actionText, 'owner');
     update(lead.id, { owner: newOwner, ownerId: newOwnerId, activityLog: newLog });
@@ -555,7 +565,7 @@ export function LeadsView({
   // Add Manual Activity Note
   const handleAddManualNote = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeActivityLead || !newActivityNote.trim()) return;
+    if (!canWrite || !activeActivityLead || !newActivityNote.trim()) return;
 
     const actionText = `${currentUser} → ${newActivityNote.trim()}`;
     const newLog = logActivity(activeActivityLead, actionText, 'note');
@@ -568,7 +578,7 @@ export function LeadsView({
 
   // Delete Lead Handler with Poka-Yoke confirmation
   const confirmDeleteLead = () => {
-    if (!leadToDelete) return;
+    if (!canDelete || !leadToDelete) return;
     const name = leadToDelete.name;
     if (onDeleteLead) {
       onDeleteLead(leadToDelete.id);
@@ -626,9 +636,11 @@ export function LeadsView({
         eyebrow="CLIENT PIPELINE"
         title="LEAD TRACKER"
         action={
-          <Button variant="primary" onClick={add} className="add-lead-top-btn">
-            + ADD LEAD
-          </Button>
+          canWrite ? (
+            <Button variant="primary" onClick={add} className="add-lead-top-btn">
+              + ADD LEAD
+            </Button>
+          ) : undefined
         }
       />
 
@@ -747,29 +759,31 @@ export function LeadsView({
                   >
                     📝 LOGS
                   </button>
-                  {l.status === 'On hold' ? (
-                    <button
-                      type="button"
-                      className="queue-action-btn primary"
-                      style={{ background: '#fbbf24', color: '#000', borderColor: '#fbbf24' }}
-                      onClick={() => openResumeModal(l)}
-                    >
-                      ▶ RESUME LEAD
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="queue-action-btn primary"
-                      onClick={() => {
-                        setDateChangeModal({
-                          lead: l,
-                          oldDate: l.followUp || '',
-                          newDate: getOffsetDate(3),
-                        });
-                      }}
-                    >
-                      RESCHEDULE ↗
-                    </button>
+                  {canWrite && (
+                    l.status === 'On hold' ? (
+                      <button
+                        type="button"
+                        className="queue-action-btn primary"
+                        style={{ background: '#fbbf24', color: '#000', borderColor: '#fbbf24' }}
+                        onClick={() => openResumeModal(l)}
+                      >
+                        ▶ RESUME LEAD
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="queue-action-btn primary"
+                        onClick={() => {
+                          setDateChangeModal({
+                            lead: l,
+                            oldDate: l.followUp || '',
+                            newDate: getOffsetDate(3),
+                          });
+                        }}
+                      >
+                        RESCHEDULE ↗
+                      </button>
+                    )
                   )}
                 </div>
               </div>
@@ -894,6 +908,7 @@ export function LeadsView({
                         />
                         <Select
                           value={l.status}
+                          disabled={!canWrite}
                           onChange={(e) => handleStatusChange(l, e.target.value)}
                           className={`select-status select-status-${l.status.toLowerCase().replace(/\s+/g, '-')}`}
                         >
@@ -907,8 +922,8 @@ export function LeadsView({
                       {l.status === 'On hold' && (
                         <div
                           className="hold-indicator-tag"
-                          onClick={() => openHoldModal(l)}
-                          title="Click to view or edit hold details"
+                          onClick={() => canWrite && openHoldModal(l)}
+                          title={canWrite ? 'Click to view or edit hold details' : 'Hold details'}
                         >
                           ⏸ {l.holdReason || 'Hold'} • {formatLeadDate(l.resumeDate)}
                         </div>
@@ -927,6 +942,7 @@ export function LeadsView({
                     <td>
                       <Select
                         value={getSelectedOwnerValue(l.owner)}
+                        disabled={!canWrite}
                         onChange={(e) => {
                           const val = e.target.value;
                           const member = effectiveTeamMembers.find((m) => m.full_name === val);
@@ -952,16 +968,17 @@ export function LeadsView({
                         <div
                           className="followup-interactive-date"
                           onClick={() => {
+                            if (!canWrite) return;
                             setDateChangeModal({
                               lead: l,
                               oldDate: l.followUp || '',
                               newDate: getOffsetDate(3),
                             });
                           }}
-                          title="Click to reschedule follow-up date"
+                          title={canWrite ? 'Click to reschedule follow-up date' : 'Follow-up date'}
                         >
                           <span>📅 {formatLeadDate(l.followUp)}</span>
-                          <span className="date-edit-icon">✎</span>
+                          {canWrite && <span className="date-edit-icon">✎</span>}
                         </div>
 
                         {/* Relative Days Left Badge */}
@@ -1019,15 +1036,17 @@ export function LeadsView({
                           <span className="act-icon">📝</span>
                           <span className="act-count">{l.activityLog?.length || 0}</span>
                         </button>
-                        <button
-                          type="button"
-                          className="action-btn action-btn-delete"
-                          onClick={() => setLeadToDelete(l)}
-                          title="Delete lead (Poka-Yoke confirmation)"
-                          aria-label="Delete lead"
-                        >
-                          ✕
-                        </button>
+                        {canDelete && (
+                          <button
+                            type="button"
+                            className="action-btn action-btn-delete"
+                            onClick={() => setLeadToDelete(l)}
+                            title="Delete lead (Poka-Yoke confirmation)"
+                            aria-label="Delete lead"
+                          >
+                            ✕
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -1044,6 +1063,7 @@ export function LeadsView({
                                 <span>LEAD NAME:</span>
                                 <Input
                                   value={l.name}
+                                  disabled={!canWrite}
                                   onChange={(e) => update(l.id, { name: e.target.value })}
                                 />
                               </label>
@@ -1051,6 +1071,7 @@ export function LeadsView({
                                 <span>CONTACT INFO:</span>
                                 <Input
                                   value={l.contact}
+                                  disabled={!canWrite}
                                   placeholder="@handle or phone"
                                   onChange={(e) => update(l.id, { contact: e.target.value })}
                                 />
@@ -1059,6 +1080,7 @@ export function LeadsView({
                                 <span>SERVICE REQUIRED:</span>
                                 <Input
                                   value={l.service}
+                                  disabled={!canWrite}
                                   onChange={(e) => update(l.id, { service: e.target.value })}
                                 />
                               </label>
@@ -1066,6 +1088,7 @@ export function LeadsView({
                                 <span>BUDGET:</span>
                                 <Input
                                   value={l.budget}
+                                  disabled={!canWrite}
                                   onChange={(e) => update(l.id, { budget: e.target.value })}
                                 />
                               </label>
@@ -1084,23 +1107,27 @@ export function LeadsView({
                                   <span>RESUME DATE:</span>
                                   <strong>{formatLeadDate(l.resumeDate)}</strong>
                                 </div>
-                                <Button
-                                  variant="primary"
-                                  onClick={() => openHoldModal(l)}
-                                  style={{ marginTop: '0.5rem', fontSize: '0.75rem' }}
-                                >
-                                  MODIFY HOLD SETTINGS ↗
-                                </Button>
+                                {canWrite && (
+                                  <Button
+                                    variant="primary"
+                                    onClick={() => openHoldModal(l)}
+                                    style={{ marginTop: '0.5rem', fontSize: '0.75rem' }}
+                                  >
+                                    MODIFY HOLD SETTINGS ↗
+                                  </Button>
+                                )}
                               </div>
                             ) : (
                               <div className="not-on-hold-box">
                                 <p>Lead is active. Put on hold to pause follow-ups until a future date.</p>
-                                <Button
-                                  onClick={() => openHoldModal(l)}
-                                  style={{ fontSize: '0.75rem' }}
-                                >
-                                  PLACE ON HOLD ⏸
-                                </Button>
+                                {canWrite && (
+                                  <Button
+                                    onClick={() => openHoldModal(l)}
+                                    style={{ fontSize: '0.75rem' }}
+                                  >
+                                    PLACE ON HOLD ⏸
+                                  </Button>
+                                )}
                               </div>
                             )}
                           </div>
@@ -1236,7 +1263,7 @@ export function LeadsView({
 
               {/* Hold Banner if on hold */}
               {l.status === 'On hold' && (
-                <div className="mobile-card-hold-banner" onClick={() => openHoldModal(l)}>
+                <div className="mobile-card-hold-banner" onClick={() => canWrite && openHoldModal(l)}>
                   <span>⏸ <strong>ON HOLD:</strong> {l.holdReason || 'Reason'}</span>
                   <small>Resumes {formatLeadDate(l.resumeDate)}</small>
                 </div>
@@ -1248,6 +1275,7 @@ export function LeadsView({
                   <div className="mobile-status-dropdown-wrap">
                     <Select
                       value={l.status}
+                      disabled={!canWrite}
                       onChange={(e) => handleStatusChange(l, e.target.value)}
                       className="mobile-status-select"
                     >
@@ -1259,25 +1287,27 @@ export function LeadsView({
                     </Select>
                   </div>
 
-                  {l.status === 'On hold' ? (
-                    <button
-                      type="button"
-                      className="mobile-touch-btn mobile-resume-btn"
-                      style={{ background: '#fbbf24', color: '#000', borderColor: '#fbbf24' }}
-                      onClick={() => openResumeModal(l)}
-                      title="Resume Lead"
-                    >
-                      ▶ RESUME
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="mobile-touch-btn mobile-hold-btn"
-                      onClick={() => openHoldModal(l)}
-                      title="Configure Hold"
-                    >
-                      ⏸ HOLD
-                    </button>
+                  {canWrite && (
+                    l.status === 'On hold' ? (
+                      <button
+                        type="button"
+                        className="mobile-touch-btn mobile-resume-btn"
+                        style={{ background: '#fbbf24', color: '#000', borderColor: '#fbbf24' }}
+                        onClick={() => openResumeModal(l)}
+                        title="Resume Lead"
+                      >
+                        ▶ RESUME
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="mobile-touch-btn mobile-hold-btn"
+                        onClick={() => openHoldModal(l)}
+                        title="Configure Hold"
+                      >
+                        ⏸ HOLD
+                      </button>
+                    )
                   )}
                 </div>
 
@@ -1300,14 +1330,16 @@ export function LeadsView({
                     {isExpanded ? '▲ LESS' : '▼ DETAILS'}
                   </button>
 
-                  <button
-                    type="button"
-                    className="mobile-touch-btn mobile-del-btn"
-                    onClick={() => setLeadToDelete(l)}
-                    title="Delete lead"
-                  >
-                    ✕ DELETE
-                  </button>
+                  {canDelete && (
+                    <button
+                      type="button"
+                      className="mobile-touch-btn mobile-del-btn"
+                      onClick={() => setLeadToDelete(l)}
+                      title="Delete lead"
+                    >
+                      ✕ DELETE
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1318,6 +1350,7 @@ export function LeadsView({
                     <label>OWNER ASSIGNMENT</label>
                     <Select
                       value={getSelectedOwnerValue(l.owner)}
+                      disabled={!canWrite}
                       onChange={(e) => {
                         const val = e.target.value;
                         const member = effectiveTeamMembers.find((m) => m.full_name === val);
@@ -1337,6 +1370,7 @@ export function LeadsView({
                     <label>FOLLOW-UP DATE</label>
                     <Input
                       type="date"
+                      disabled={!canWrite}
                       value={l.followUp || ''}
                       onChange={(e) => handleFollowUpChange(l, e.target.value)}
                     />
@@ -1346,6 +1380,7 @@ export function LeadsView({
                     <label>SERVICE</label>
                     <Input
                       value={l.service}
+                      disabled={!canWrite}
                       onChange={(e) => update(l.id, { service: e.target.value })}
                     />
                   </div>
@@ -1354,6 +1389,7 @@ export function LeadsView({
                     <label>BUDGET</label>
                     <Input
                       value={l.budget}
+                      disabled={!canWrite}
                       onChange={(e) => update(l.id, { budget: e.target.value })}
                     />
                   </div>
@@ -1934,19 +1970,21 @@ export function LeadsView({
               </div>
 
               {/* Form to append manual note to log */}
-              <form onSubmit={handleAddManualNote} className="activity-note-form">
-                <span className="eyebrow">+ LOG NEW NOTE / CLIENT UPDATE:</span>
-                <div className="note-input-row">
-                  <Input
-                    placeholder="Type client update, phone call notes, budget revisions..."
-                    value={newActivityNote}
-                    onChange={(e) => setNewActivityNote(e.target.value)}
-                  />
-                  <Button type="submit" variant="primary" disabled={!newActivityNote.trim()}>
-                    ADD NOTE
-                  </Button>
-                </div>
-              </form>
+              {canWrite && (
+                <form onSubmit={handleAddManualNote} className="activity-note-form">
+                  <span className="eyebrow">+ LOG NEW NOTE / CLIENT UPDATE:</span>
+                  <div className="note-input-row">
+                    <Input
+                      placeholder="Type client update, phone call notes, budget revisions..."
+                      value={newActivityNote}
+                      onChange={(e) => setNewActivityNote(e.target.value)}
+                    />
+                    <Button type="submit" variant="primary" disabled={!newActivityNote.trim()}>
+                      ADD NOTE
+                    </Button>
+                  </div>
+                </form>
+              )}
 
               {/* Chronological Timeline */}
               <div className="activity-timeline-feed">

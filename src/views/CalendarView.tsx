@@ -16,6 +16,7 @@ interface CalendarViewProps {
   onMove: (id: string, date: string) => void;
   onNew: () => void;
   teamMembers?: TeamMember[];
+  canWrite?: boolean;
 }
 
 export function CalendarView({
@@ -31,6 +32,7 @@ export function CalendarView({
   onMove,
   onNew,
   teamMembers = [],
+  canWrite = false,
 }: CalendarViewProps) {
   const [year, mon] = month.split('-').map(Number);
   const days = new Date(year, mon, 0).getDate();
@@ -145,13 +147,16 @@ export function CalendarView({
               <div
                 key={day}
                 className="day"
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) =>
+                onDragOver={(e) => {
+                  if (canWrite) e.preventDefault();
+                }}
+                onDrop={(e) => {
+                  if (!canWrite) return;
                   onMove(
                     e.dataTransfer.getData('item-id'),
                     `${month}-${String(day).padStart(2, '0')}`
-                  )
-                }
+                  );
+                }}
               >
                 <span className="day-num">{String(day).padStart(2, '0')}</span>
                 <div className="day-items">
@@ -159,8 +164,14 @@ export function CalendarView({
                     .filter((i) => Number(i.date.slice(8)) === day)
                     .map((item) => (
                       <button
-                        draggable
-                        onDragStart={(e) => e.dataTransfer.setData('item-id', item.id)}
+                        draggable={canWrite}
+                        onDragStart={(e) => {
+                          if (!canWrite) {
+                            e.preventDefault();
+                            return;
+                          }
+                          e.dataTransfer.setData('item-id', item.id);
+                        }}
                         onClick={() => onOpen(item.id)}
                         key={item.id}
                         className={`calendar-item pillar-${slug(item.pillar)}`}
@@ -188,8 +199,8 @@ export function CalendarView({
         <Empty
           title="NO ITEMS THIS MONTH"
           text="Build the month from a template or start with one clear brief."
-          action="CREATE FIRST ITEM"
-          onClick={onNew}
+          action={canWrite ? 'CREATE FIRST ITEM' : undefined}
+          onClick={canWrite ? onNew : undefined}
         />
       )}
     </>

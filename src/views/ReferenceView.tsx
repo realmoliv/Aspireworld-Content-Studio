@@ -8,11 +8,12 @@ interface ReferenceViewProps {
   search: string;
   setSearch: (s: string) => void;
   onUse: (ref: ReferenceItem) => void;
+  canWrite?: boolean;
 }
 
 const STORAGE_KEY = 'aspire_saved_references_custom';
 
-export function ReferenceView({ search, setSearch, onUse }: ReferenceViewProps) {
+export function ReferenceView({ search, setSearch, onUse, canWrite = false }: ReferenceViewProps) {
   const [libraryRefs, setLibraryRefs] = useState<ReferenceItem[]>(() => {
     try {
       const stored = localStorage.getItem(STORAGE_KEY);
@@ -55,7 +56,7 @@ export function ReferenceView({ search, setSearch, onUse }: ReferenceViewProps) 
 
   const handleSaveReference = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newLabel.trim() || !newUrl.trim()) return;
+    if (!canWrite || !newLabel.trim() || !newUrl.trim()) return;
 
     const newRef: ReferenceItem = {
       label: newLabel.trim(),
@@ -84,9 +85,11 @@ export function ReferenceView({ search, setSearch, onUse }: ReferenceViewProps) 
         eyebrow="SOURCE MATERIAL"
         title="REFERENCE LIBRARY"
         action={
-          <Button variant="primary" onClick={() => setIsModalOpen(true)}>
-            + SAVE REFERENCE
-          </Button>
+          canWrite ? (
+            <Button variant="primary" onClick={() => setIsModalOpen(true)}>
+              + SAVE REFERENCE
+            </Button>
+          ) : undefined
         }
       />
 
@@ -129,17 +132,19 @@ export function ReferenceView({ search, setSearch, onUse }: ReferenceViewProps) 
                 <a href={r.url} target="_blank" rel="noreferrer" className="ref-source-link">
                   OPEN SOURCE ↗
                 </a>
-                <Button onClick={() => onUse(r)}>USE IN ITEM</Button>
-                <button
-                  type="button"
-                  className="ref-card-delete-btn"
-                  onClick={() => {
-                    setLibraryRefs((prev) => prev.filter((item) => item.url !== r.url));
-                  }}
-                  title="Remove from library"
-                >
-                  ✕
-                </button>
+                {canWrite && <Button onClick={() => onUse(r)}>USE IN ITEM</Button>}
+                {canWrite && (
+                  <button
+                    type="button"
+                    className="ref-card-delete-btn"
+                    onClick={() => {
+                      setLibraryRefs((prev) => prev.filter((item) => item.url !== r.url));
+                    }}
+                    title="Remove from library"
+                  >
+                    ✕
+                  </button>
+                )}
               </div>
             </div>
           </article>
@@ -183,15 +188,17 @@ export function ReferenceView({ search, setSearch, onUse }: ReferenceViewProps) 
               >
                 OPEN ORIGINAL SOURCE ↗
               </a>
-              <Button
-                variant="primary"
-                onClick={() => {
-                  onUse(activePreviewRef);
-                  setActivePreviewRef(null);
-                }}
-              >
-                USE IN CURRENT ITEM
-              </Button>
+              {canWrite && (
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    onUse(activePreviewRef);
+                    setActivePreviewRef(null);
+                  }}
+                >
+                  USE IN CURRENT ITEM
+                </Button>
+              )}
             </div>
           </div>
         </div>

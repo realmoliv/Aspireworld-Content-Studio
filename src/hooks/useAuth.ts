@@ -1,121 +1,257 @@
-import { useEffect, useState } from 'react';
-import type { User, Session } from '@supabase/supabase-js';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { User } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import type { Database } from '@/lib/database.types';
+import {
+  resolveAuthState,
+  canAccessRoute,
+  isKnownRole,
+  type AppRole,
+  type AuthStatus,
+  type AuthUserLike,
+  type AuthProfileLike,
+  type ResolveAuthStateInput,
+  type ResolvedAuthState,
+} from '@/lib/auth';
+
+export { resolveAuthState, canAccessRoute, isKnownRole };
+export type {
+  AppRole,
+  AuthStatus,
+  AuthUserLike,
+  AuthProfileLike,
+  ResolveAuthStateInput,
+  ResolvedAuthState,
+};
 
 type Profile = Database['public']['Tables']['profiles']['Row'];
+
+export async function signInWithPassword(email: string, password: string) {
+  if (!isSupabaseConfigured) {
+    return {
+      error: new Error(
+        'Supabase is not configured yet. Please add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to .env.'
+      ),
+    };
+  }
+  const { error } = await supabase.auth.signInWithPassword({ email, password });
+  return { error };
+}
+
+export async function signUpWithPassword(email: string, password: string, fullName: string) {
+  if (!isSupabaseConfigured) {
+    return {
+      error: new Error(
+        'Supabase is not configured yet. Please add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to .env.'
+      ),
+    };
+  }
+  const { error } = await supabase.auth.signUp({
+    email,
+    password,
+    options: { data: { full_name: fullName } },
+  });
+  return { error };
+}
 
 export function useAuth() {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(isSupabaseConfigured);
 
-  useEffect(() => {
-    if (!isSupabaseConfigured) {
-      setLoading(false);
-      return;
+  const mountedRef = useRef(true);
+  const requestSeqRef = useRef(0);
+  const activeUserIdRef = useRef<string | null>(null);
+  const resolvedForUserIdRef = useRef<string | null>(null);
+
+  const fetchProfile = useCallback(async (userId: string, showLoading = true) => {
+    const seq = ++requestSeqRef.current;
+    if (mountedRef.current && showLoading) {
+      setLoading(true);
+      setProfileError(null);
     }
 
-    // Get initial session
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setUser(session?.user ?? null);
-      if (session?.user) fetchProfile(session.user.id);
-      else setLoading(false);
-    }).catch(() => {
-      setLoading(false);
-    });
-
-    // Listen for auth changes
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (_event, session) => {
-        setUser(session?.user ?? null);
-        if (session?.user) {
-          await fetchProfile(session.user.id);
-        } else {
-          setProfile(null);
-          setLoading(false);
-        }
-      }
-    );
-
-    return () => subscription.unsubscribe();
-  }, []);
-
-  async function fetchProfile(userId: string) {
     try {
       const { data, error } = await supabase
         .from('profiles')
         .select('*')
         .eq('id', userId)
         .single();
+
+      if (!mountedRef.current || seq !== requestSeqRef.current || activeUserIdRef.current !== userId) {
+        return;
+      }
+
+      resolvedForUserIdRef.current = userId;
+
       if (error) {
         console.error('Error fetching user profile:', error);
         setProfile(null);
+        setProfileError(error.message || 'Unable to verify user profile.');
+      } else if (!data) {
+        setProfile(null);
+        setProfileError('User profile record was not found.');
       } else {
         setProfile(data);
+        setProfileError(null);
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (!mountedRef.current || seq !== requestSeqRef.current || activeUserIdRef.current !== userId) {
+        return;
+      }
+      resolvedForUserIdRef.current = userId;
       console.error('Unexpected error fetching user profile:', err);
       setProfile(null);
+      setProfileError(err?.message || 'Unexpected error verifying user profile.');
     } finally {
+      if (mountedRef.current && seq === requestSeqRef.current) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    activeUserIdRef.current = null;
+    resolvedForUserIdRef.current = null;
+
+    if (!isSupabaseConfigured) {
       setLoading(false);
+      return () => {
+        mountedRef.current = false;
+      };
     }
-  }
 
-  async function signIn(email: string, password: string) {
-    if (!isSupabaseConfigured) {
-      return { error: new Error('Supabase is not configured yet. Please add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to .env.') };
-    }
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
-    return { error };
-  }
+    let authEventReceived = false;
 
-  async function signUp(email: string, password: string, fullName: string) {
-    if (!isSupabaseConfigured) {
-      return { error: new Error('Supabase is not configured yet. Please add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to .env.') };
-    }
-    const { error } = await supabase.auth.signUp({
-      email,
-      password,
-      options: { data: { full_name: fullName } },
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange(async (event, session) => {
+      authEventReceived = true;
+      if (!mountedRef.current) return;
+
+      const nextUser = session?.user ?? null;
+      const prevUserId = activeUserIdRef.current;
+      const nextUserId = nextUser?.id ?? null;
+
+      if (!nextUser || !nextUserId) {
+        requestSeqRef.current += 1;
+        activeUserIdRef.current = null;
+        resolvedForUserIdRef.current = null;
+        setUser(null);
+        setProfile(null);
+        setProfileError(null);
+        setLoading(false);
+        return;
+      }
+
+      if (event === 'INITIAL_SESSION' && prevUserId === nextUserId) {
+        return;
+      }
+
+      const isSameUser = prevUserId === nextUserId;
+      const alreadyResolved = resolvedForUserIdRef.current === nextUserId;
+
+      activeUserIdRef.current = nextUserId;
+      setUser(nextUser);
+
+      if (!isSameUser) {
+        resolvedForUserIdRef.current = null;
+        setProfile(null);
+        setProfileError(null);
+        setLoading(true);
+      }
+
+      await fetchProfile(nextUserId, !alreadyResolved);
     });
-    return { error };
-  }
+
+    supabase.auth
+      .getSession()
+      .then(async ({ data: { session } }) => {
+        if (!mountedRef.current || authEventReceived) return;
+
+        const nextUser = session?.user ?? null;
+        const nextUserId = nextUser?.id ?? null;
+
+        if (!nextUser || !nextUserId) {
+          activeUserIdRef.current = null;
+          resolvedForUserIdRef.current = null;
+          setUser(null);
+          setProfile(null);
+          setProfileError(null);
+          setLoading(false);
+          return;
+        }
+
+        if (activeUserIdRef.current !== nextUserId) {
+          activeUserIdRef.current = nextUserId;
+          resolvedForUserIdRef.current = null;
+          setUser(nextUser);
+          setProfile(null);
+          setProfileError(null);
+          setLoading(true);
+          await fetchProfile(nextUserId, true);
+        }
+      })
+      .catch(() => {
+        if (!mountedRef.current || authEventReceived) return;
+        activeUserIdRef.current = null;
+        resolvedForUserIdRef.current = null;
+        setUser(null);
+        setProfile(null);
+        setProfileError(null);
+        setLoading(false);
+      });
+
+    return () => {
+      mountedRef.current = false;
+      requestSeqRef.current += 1;
+      activeUserIdRef.current = null;
+      resolvedForUserIdRef.current = null;
+      subscription.unsubscribe();
+    };
+  }, [fetchProfile]);
+
+  const refreshProfile = useCallback(async () => {
+    const userId = activeUserIdRef.current;
+    if (!isSupabaseConfigured || !userId) return;
+    await fetchProfile(userId, true);
+  }, [fetchProfile]);
 
   async function signOut() {
+    requestSeqRef.current += 1;
+    activeUserIdRef.current = null;
+    resolvedForUserIdRef.current = null;
     if (isSupabaseConfigured) {
-      await supabase.auth.signOut();
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        console.error('Error signing out:', error);
+      }
     }
     setUser(null);
     setProfile(null);
+    setProfileError(null);
+    setLoading(false);
   }
 
-  // Treat missing is_active (undefined on pre-Phase-1 schemas) differently from an explicit false flag.
-  // Fail closed when profile fails to load (null) in Supabase mode so missing profiles never gain access.
-  const hasActivationFlag = typeof profile?.is_active === 'boolean';
-  const isActive = !isSupabaseConfigured
-    ? true
-    : Boolean(profile && (hasActivationFlag ? profile.is_active : true));
-  const isPendingApproval = Boolean(user && profile && profile.is_active === false);
-  const isAdmin = isActive && profile?.role === 'admin';
-  const isEditor = isActive && profile?.role === 'editor';
-  const isReviewer = isActive && profile?.role === 'reviewer';
-  const canWrite = isAdmin || isEditor;
+  const authState = resolveAuthState({
+    isSupabaseConfigured,
+    user,
+    profile,
+    profileError,
+    loading,
+  });
 
-  return { 
-    user, 
-    profile, 
-    loading, 
-    signIn, 
-    signUp, 
-    signOut, 
-    isActive,
-    isPendingApproval,
-    isAdmin, 
-    isEditor, 
-    isReviewer, 
-    canWrite,
-    isSupabaseConfigured 
+  return {
+    user,
+    profile,
+    profileError,
+    loading,
+    refreshProfile,
+    signIn: signInWithPassword,
+    signUp: signUpWithPassword,
+    signOut,
+    ...authState,
   };
 }
-
