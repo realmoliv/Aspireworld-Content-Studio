@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import type { Lead, TeamMember, LeadActivity } from '@/types';
-import { SectionTitle, Button, Input, Select, Pill } from '@/components/ui';
+import { SectionTitle, Button, Input, Select, Pill, Avatar } from '@/components/ui';
 import {
   leadStatuses,
   leadSources,
@@ -9,6 +9,7 @@ import {
   leadStatusConfig,
   getUserTitleCaseDesignation,
   defaultTeamMembers,
+  getTeamMemberAvatar,
 } from '@/constants';
 
 interface LeadsViewProps {
@@ -745,8 +746,19 @@ export function LeadsView({
                       ⏸ <strong>Hold:</strong> {l.holdReason}
                     </small>
                   )}
-                  <div className="queue-card-owner">
+                  <div className="queue-card-owner" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                     <span>OWNER:</span>
+                    {l.owner && (() => {
+                      const ownerAvatar = getTeamMemberAvatar(l.ownerId || l.owner, effectiveTeamMembers);
+                      return (
+                        <Avatar
+                          src={ownerAvatar.avatarUrl}
+                          initials={ownerAvatar.initials}
+                          name={l.owner}
+                          size="sm"
+                        />
+                      );
+                    })()}
                     <strong>{l.owner || 'Unassigned'}</strong>
                   </div>
                 </div>
@@ -1253,7 +1265,20 @@ export function LeadsView({
                 </div>
                 <div className="mobile-info-cell">
                   <small>OWNER</small>
-                  <strong>{l.owner || 'Unassigned'}</strong>
+                  <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                    {l.owner && (() => {
+                      const ownerAvatar = getTeamMemberAvatar(l.ownerId || l.owner, effectiveTeamMembers);
+                      return (
+                        <Avatar
+                          src={ownerAvatar.avatarUrl}
+                          initials={ownerAvatar.initials}
+                          name={l.owner}
+                          size="sm"
+                        />
+                      );
+                    })()}
+                    {l.owner || 'Unassigned'}
+                  </strong>
                 </div>
                 <div className="mobile-info-cell">
                   <small>FOLLOW-UP</small>

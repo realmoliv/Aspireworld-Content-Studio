@@ -1,10 +1,49 @@
 import type { Status, Pillar, ContentType, Item, Lead, ReferenceItem, TeamMember } from '@/types';
 
 export const defaultTeamMembers: TeamMember[] = [
-  { id: 'tm_akshay', full_name: 'Akshay Kumar', role: 'admin', avatar_initials: 'AK' },
-  { id: 'tm_avani', full_name: 'Avani', role: 'editor', avatar_initials: 'AV' },
-  { id: 'tm_sanchit', full_name: 'Sanchit', role: 'editor', avatar_initials: 'SC' },
+  { id: 'tm_akshay', full_name: 'Akshay Kumar', role: 'admin', avatar_initials: 'AK', avatar_url: '/avatars/Akshay.jpg' },
+  { id: 'tm_avani', full_name: 'Avani', role: 'editor', avatar_initials: 'AV', avatar_url: '/avatars/avani.jpg' },
+  { id: 'tm_sanchit', full_name: 'Sanchit', role: 'editor', avatar_initials: 'SC', avatar_url: '/avatars/Sanchit.jpg' },
 ];
+
+/** Resolve a team member's avatar_url and fallback initials by id or display name. */
+export function getTeamMemberAvatar(
+  nameOrId?: string | null,
+  members: TeamMember[] = defaultTeamMembers
+): { avatarUrl: string | null; initials: string } {
+  const key = (nameOrId || '').trim();
+  const lower = key.toLowerCase();
+  const pool = members.length > 0 ? members : defaultTeamMembers;
+  const match = lower
+    ? pool.find(
+        (m) =>
+          m.id === key ||
+          m.full_name.toLowerCase() === lower ||
+          m.full_name.toLowerCase().split(' ')[0] === lower.split(' ')[0]
+      )
+    : undefined;
+  const fallbackMatch =
+    !match && lower
+      ? defaultTeamMembers.find(
+          (m) =>
+            m.full_name.toLowerCase() === lower ||
+            m.full_name.toLowerCase().split(' ')[0] === lower.split(' ')[0]
+        )
+      : undefined;
+
+  const resolved = match || fallbackMatch;
+  const avatarUrl = resolved?.avatar_url || fallbackMatch?.avatar_url || null;
+  const computedInitials = key
+    ? key
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((w) => w[0].toUpperCase())
+        .join('')
+    : 'AW';
+  const initials = resolved?.avatar_initials || computedInitials || 'AW';
+  return { avatarUrl, initials };
+}
 
 export const statuses: Status[] = [
   'Idea',

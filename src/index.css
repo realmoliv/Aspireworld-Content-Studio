@@ -225,6 +225,20 @@
   display: grid;
   place-items: center;
   font: 700 0.7rem "Barlow Condensed";
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.avatar-sm {
+  width: 1.5rem;
+  height: 1.5rem;
+  font-size: 0.6rem;
+}
+.avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center top;
+  display: block;
 }
 .profile div {
   display: flex;

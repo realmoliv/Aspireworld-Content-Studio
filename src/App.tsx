@@ -12,7 +12,7 @@ import { TemplatesView } from '@/views/TemplatesView';
 import { PlannerView } from '@/views/PlannerView';
 import { LeadsView } from '@/views/LeadsView';
 import { DetailDrawer } from '@/views/DetailDrawer';
-import { makeItem, pillars, getUserDesignation } from '@/constants';
+import { makeItem, pillars, getUserDesignation, getTeamMemberAvatar } from '@/constants';
 import type { Item, Lead, Pillar, ContentType, FilterState, ReferenceItem } from '@/types';
 
 function ContentStudioApp() {
@@ -470,7 +470,9 @@ function ContentStudioApp() {
   }
 
   const displayName = profile?.full_name || (user?.email ? user.email.split('@')[0] : 'Team Member');
-  const displayInitials = profile?.avatar_initials || (displayName ? displayName.slice(0, 2).toUpperCase() : 'AW');
+  const resolvedAvatar = getTeamMemberAvatar(profile?.id || displayName, studio.teamMembers);
+  const displayInitials = profile?.avatar_initials || resolvedAvatar.initials || (displayName ? displayName.slice(0, 2).toUpperCase() : 'AW');
+  const displayAvatarUrl = profile?.avatar_url || resolvedAvatar.avatarUrl;
   const displayRole = isDemoMode
     ? 'DEMO'
     : isActive && role
@@ -481,6 +483,7 @@ function ContentStudioApp() {
     <AppLayout
       profileName={displayName}
       avatarInitials={displayInitials}
+      avatarUrl={displayAvatarUrl}
       roleTitle={displayRole}
       onSignOut={user ? signOut : undefined}
       onNewItem={canWrite ? () => openNew() : undefined}

@@ -15,6 +15,7 @@ export interface Database {
           full_name: string;
           role: 'admin' | 'editor' | 'reviewer';
           avatar_initials: string;
+          avatar_url?: string | null;
           is_active?: boolean | null;
           created_at: string;
         };
@@ -23,6 +24,7 @@ export interface Database {
           full_name: string;
           role?: 'admin' | 'editor' | 'reviewer';
           avatar_initials: string;
+          avatar_url?: string | null;
           is_active?: boolean;
           created_at?: string;
         };
@@ -31,6 +33,7 @@ export interface Database {
           full_name?: string;
           role?: 'admin' | 'editor' | 'reviewer';
           avatar_initials?: string;
+          avatar_url?: string | null;
           is_active?: boolean;
           created_at?: string;
         };

@@ -71,6 +71,7 @@ export type TeamMember = {
   full_name: string;
   role: string;
   avatar_initials: string;
+  avatar_url?: string | null;
 };
 
 export type Item = {
