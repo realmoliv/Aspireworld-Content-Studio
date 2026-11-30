@@ -101,25 +101,32 @@ CREATE TRIGGER trg_protect_penalty_policy_audit
   BEFORE INSERT OR UPDATE ON public.penalty_policies
   FOR EACH ROW EXECUTE FUNCTION public.protect_penalty_policy_audit();
 
+REVOKE ALL ON FUNCTION public.protect_penalty_policy_audit() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.protect_penalty_policy_audit() TO authenticated, service_role;
+
 
 -- ************************************************************
 -- 3. DELAY EVENTS, DELAY REVISIONS & APPEND-ONLY EXCUSES
 -- ************************************************************
 
--- 3.1 Immutable overdue delay event records (idempotent via uq_item_delay_event)
+-- 3.1 Immutable overdue delay event records (idempotent per missed deadline)
 -- Note: Score point values are NOT stored here so delay visibility for active
 -- teammates and reviewers never leaks personal score deductions.
 CREATE TABLE IF NOT EXISTS public.item_delay_events (
   id                 UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-  item_id            UUID        NOT NULL REFERENCES public.items(id) ON DELETE CASCADE,
-  member_id          UUID        REFERENCES public.profiles(id) ON DELETE SET NULL,
+  item_id            UUID        NOT NULL REFERENCES public.items(id) ON DELETE RESTRICT,
+  member_id          UUID        REFERENCES public.profiles(id) ON DELETE RESTRICT,
   original_due_date  DATE        NOT NULL,
   effective_due_date DATE        NOT NULL,
   event_type         TEXT        NOT NULL DEFAULT 'overdue_initial'
                                  CHECK (event_type IN ('overdue_initial', 'overdue_revised')),
   detected_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CONSTRAINT uq_item_delay_event UNIQUE (item_id, original_due_date, event_type)
+  CONSTRAINT uq_item_delay_event UNIQUE (item_id, effective_due_date)
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_item_delay_initial
+  ON public.item_delay_events(item_id, original_due_date)
+  WHERE event_type = 'overdue_initial';
 
 CREATE INDEX IF NOT EXISTS idx_item_delay_events_item ON public.item_delay_events(item_id);
 CREATE INDEX IF NOT EXISTS idx_item_delay_events_member ON public.item_delay_events(member_id);
@@ -127,8 +134,8 @@ CREATE INDEX IF NOT EXISTS idx_item_delay_events_member ON public.item_delay_eve
 -- 3.2 Append-only delay explanations & revised deadlines
 CREATE TABLE IF NOT EXISTS public.item_delay_revisions (
   id                UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-  item_id           UUID        NOT NULL REFERENCES public.items(id) ON DELETE CASCADE,
-  delay_event_id    UUID        REFERENCES public.item_delay_events(id) ON DELETE CASCADE,
+  item_id           UUID        NOT NULL REFERENCES public.items(id) ON DELETE RESTRICT,
+  delay_event_id    UUID        REFERENCES public.item_delay_events(id) ON DELETE RESTRICT,
   submitted_by      UUID        NOT NULL REFERENCES public.profiles(id) ON DELETE RESTRICT,
   previous_due_date DATE        NOT NULL,
   revised_due_date  DATE        NOT NULL,
@@ -144,7 +151,7 @@ CREATE INDEX IF NOT EXISTS idx_item_delay_revisions_event ON public.item_delay_r
 -- 3.3 Append-only admin excuse records (marks delay excused without mutating events or ledger)
 CREATE TABLE IF NOT EXISTS public.item_delay_excuses (
   id                 UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-  delay_event_id     UUID        NOT NULL UNIQUE REFERENCES public.item_delay_events(id) ON DELETE CASCADE,
+  delay_event_id     UUID        NOT NULL UNIQUE REFERENCES public.item_delay_events(id) ON DELETE RESTRICT,
   excused_by         UUID        NOT NULL REFERENCES public.profiles(id) ON DELETE RESTRICT,
   reason             TEXT        NOT NULL CHECK (char_length(trim(reason)) >= 3),
   reversal_ledger_id UUID,
@@ -160,13 +167,13 @@ CREATE TABLE IF NOT EXISTS public.score_ledger (
   id                UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
   event_id          TEXT        NOT NULL UNIQUE,
   member_id         UUID        NOT NULL REFERENCES public.profiles(id) ON DELETE RESTRICT,
-  item_id           UUID        REFERENCES public.items(id) ON DELETE SET NULL,
-  delay_event_id    UUID        REFERENCES public.item_delay_events(id) ON DELETE SET NULL,
-  policy_id         UUID        REFERENCES public.penalty_policies(id) ON DELETE SET NULL,
+  item_id           UUID        REFERENCES public.items(id) ON DELETE RESTRICT,
+  delay_event_id    UUID        REFERENCES public.item_delay_events(id) ON DELETE RESTRICT,
+  policy_id         UUID        REFERENCES public.penalty_policies(id) ON DELETE RESTRICT,
   entry_type        TEXT        NOT NULL CHECK (entry_type IN ('penalty', 'reversal', 'adjustment', 'reward')),
   point_delta       INTEGER     NOT NULL,
   reason            TEXT        NOT NULL CHECK (char_length(trim(reason)) >= 3),
-  actor_id          UUID        REFERENCES public.profiles(id) ON DELETE SET NULL,
+  actor_id          UUID        REFERENCES public.profiles(id) ON DELETE RESTRICT,
   source_event_type TEXT        NOT NULL,
   source_event_id   UUID,
   reversal_of_id    UUID        REFERENCES public.score_ledger(id) ON DELETE RESTRICT,
@@ -217,6 +224,9 @@ DROP TRIGGER IF EXISTS trg_protect_delay_excuses ON public.item_delay_excuses;
 CREATE TRIGGER trg_protect_delay_excuses
   BEFORE UPDATE OR DELETE ON public.item_delay_excuses
   FOR EACH ROW EXECUTE FUNCTION public.prevent_append_only_mutation();
+
+REVOKE ALL ON FUNCTION public.prevent_append_only_mutation() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.prevent_append_only_mutation() TO authenticated, service_role;
 
 
 -- ************************************************************
@@ -272,12 +282,13 @@ BEGIN
     RAISE EXCEPTION 'due_date cannot be cleared once original_due_date is established.';
   END IF;
 
-  -- Direct client UPDATE cannot bypass submit_item_delay_revision() once overdue/delayed.
+  -- Direct client UPDATE cannot bypass submit_item_delay_revision() once past due or delayed,
+  -- even if the caller flips status through 'Cancelled' or terminal states first.
   -- Because this trigger is SECURITY INVOKER, current_user is 'authenticated'/'anon' on direct
   -- client writes, whereas vetted SECURITY DEFINER RPC submit_item_delay_revision executes as owner.
   IF OLD.due_date IS NOT NULL AND NEW.due_date IS DISTINCT FROM OLD.due_date THEN
     IF current_user IN ('authenticated', 'anon') AND (
-      (v_today > OLD.due_date AND OLD.status NOT IN ('Approved', 'Scheduled', 'Posted', 'Cancelled'))
+      v_today > OLD.due_date
       OR EXISTS (SELECT 1 FROM public.item_delay_events de WHERE de.item_id = OLD.id)
     ) THEN
       RAISE EXCEPTION 'Overdue item deadlines must be revised through submit_item_delay_revision() with a mandatory reason.';
@@ -303,6 +314,9 @@ DROP TRIGGER IF EXISTS trg_items_deadline_immutability ON public.items;
 CREATE TRIGGER trg_items_deadline_immutability
   BEFORE INSERT OR UPDATE ON public.items
   FOR EACH ROW EXECUTE FUNCTION public.protect_item_deadline_immutability();
+
+REVOKE ALL ON FUNCTION public.protect_item_deadline_immutability() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.protect_item_deadline_immutability() TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.handle_item_accountability_events()
 RETURNS TRIGGER AS $$
@@ -348,6 +362,9 @@ DROP TRIGGER IF EXISTS trg_items_accountability_events ON public.items;
 CREATE TRIGGER trg_items_accountability_events
   AFTER UPDATE ON public.items
   FOR EACH ROW EXECUTE FUNCTION public.handle_item_accountability_events();
+
+REVOKE ALL ON FUNCTION public.handle_item_accountability_events() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.handle_item_accountability_events() TO service_role;
 
 
 -- ************************************************************
@@ -468,6 +485,166 @@ $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp;
 REVOKE ALL ON FUNCTION public._is_trusted_backend_context() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public._is_trusted_backend_context() TO service_role;
 
+-- 7.0 Shared internal helper for recording one overdue event + side effects identically
+-- whether triggered by record_overdue_events() or submit_item_delay_revision().
+CREATE OR REPLACE FUNCTION public._record_single_overdue_item(
+  p_item_id           UUID,
+  p_title             TEXT,
+  p_assignee_id       UUID,
+  p_original_due_date DATE,
+  p_due_date          DATE,
+  p_policy_id         UUID,
+  p_policy_points     INTEGER,
+  p_admin_users       UUID[]
+)
+RETURNS TABLE (
+  delay_event_id  UUID,
+  points_applied  INTEGER,
+  ledger_entry_id UUID
+) AS $$
+DECLARE
+  v_event_type      TEXT;
+  v_delay_id        UUID;
+  v_ce_id           UUID;
+  v_ledger_id       UUID;
+  v_points          INTEGER := 0;
+  v_assignee_active BOOLEAN := false;
+  v_notify_users    UUID[] := COALESCE(p_admin_users, '{}');
+  v_rec             RECORD;
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM public.item_delay_events de
+    WHERE de.item_id = p_item_id AND de.event_type = 'overdue_initial'
+  ) THEN
+    v_event_type := 'overdue_revised';
+  ELSE
+    v_event_type := 'overdue_initial';
+  END IF;
+
+  INSERT INTO public.item_delay_events (
+    item_id, member_id, original_due_date, effective_due_date, event_type
+  ) VALUES (
+    p_item_id, p_assignee_id, p_original_due_date, p_due_date, v_event_type
+  )
+  ON CONFLICT DO NOTHING
+  RETURNING id INTO v_delay_id;
+
+  -- Only the single winning transaction proceeds for this overdue event
+  IF v_delay_id IS NULL THEN
+    RETURN;
+  END IF;
+
+  INSERT INTO public.activity_events (
+    event_type, entity_type, entity_id, actor_id, actor_name, summary, metadata, dedup_key
+  ) VALUES (
+    'task_overdue',
+    'item',
+    p_item_id,
+    NULL,
+    'System',
+    'Item "' || COALESCE(p_title, 'Untitled Item') || '" missed deadline ' || p_due_date::text,
+    jsonb_build_object(
+      'delay_event_id', v_delay_id,
+      'event_type', v_event_type,
+      'original_due_date', p_original_due_date,
+      'effective_due_date', p_due_date
+    ),
+    'act:delay:' || v_delay_id::text
+  ) ON CONFLICT (dedup_key) DO NOTHING;
+
+  IF p_assignee_id IS NOT NULL THEN
+    SELECT EXISTS (
+      SELECT 1 FROM public.profiles p WHERE p.id = p_assignee_id AND p.is_active = true
+    ) INTO v_assignee_active;
+    IF v_assignee_active AND p_assignee_id <> ALL(v_notify_users) THEN
+      v_notify_users := array_append(v_notify_users, p_assignee_id);
+    END IF;
+  END IF;
+
+  IF array_length(v_notify_users, 1) > 0 THEN
+    INSERT INTO public.change_events (
+      entity_type, entity_id, change_type, field_name, old_value, new_value,
+      actor_id, actor_name, affected_user_ids, summary, metadata, dedup_key
+    ) VALUES (
+      'item', p_item_id, 'item_overdue', 'due_date', p_original_due_date::text, p_due_date::text,
+      NULL, 'System', v_notify_users,
+      'Item "' || COALESCE(p_title, 'Untitled Item') || '" became overdue',
+      jsonb_build_object('delay_event_id', v_delay_id, 'event_type', v_event_type, 'due_date', p_due_date),
+      'ce:delay:' || v_delay_id::text
+    )
+    ON CONFLICT (dedup_key) DO NOTHING
+    RETURNING id INTO v_ce_id;
+
+    IF v_ce_id IS NOT NULL THEN
+      FOR v_rec IN SELECT unnest(v_notify_users) AS uid LOOP
+        INSERT INTO public.notifications (
+          user_id, change_event_id, title, message, event_type, entity_type, entity_id, action_url
+        ) VALUES (
+          v_rec.uid, v_ce_id, 'Item Overdue',
+          'Item "' || COALESCE(p_title, 'Untitled Item') || '" is past due date ' || p_due_date::text || '.',
+          'task_overdue', 'item', p_item_id, '/#item-' || p_item_id::text
+        ) ON CONFLICT (user_id, change_event_id) DO NOTHING;
+      END LOOP;
+    END IF;
+  END IF;
+
+  -- Apply score penalty only when active policy has negative point_delta and assignee is active
+  IF p_policy_id IS NOT NULL AND COALESCE(p_policy_points, 0) <> 0 AND p_assignee_id IS NOT NULL AND v_assignee_active THEN
+    v_points := p_policy_points;
+    INSERT INTO public.score_ledger (
+      event_id, member_id, item_id, delay_event_id, policy_id,
+      entry_type, point_delta, reason, actor_id, source_event_type, source_event_id, metadata
+    ) VALUES (
+      'delay:' || v_delay_id::text,
+      p_assignee_id,
+      p_item_id,
+      v_delay_id,
+      p_policy_id,
+      'penalty',
+      v_points,
+      'Missed due date (' || p_due_date::text || ') for "' || COALESCE(p_title, 'Untitled Item') || '"',
+      NULL,
+      'overdue_task',
+      v_delay_id,
+      jsonb_build_object('event_type', v_event_type, 'original_due_date', p_original_due_date, 'effective_due_date', p_due_date)
+    )
+    ON CONFLICT (event_id) DO NOTHING
+    RETURNING id INTO v_ledger_id;
+
+    IF v_ledger_id IS NOT NULL THEN
+      INSERT INTO public.activity_events (
+        event_type, entity_type, entity_id, actor_id, actor_name, summary, metadata, dedup_key
+      ) VALUES (
+        'score_adjusted',
+        'score',
+        v_ledger_id,
+        NULL,
+        'System',
+        'Score adjusted (' || v_points::text || ' pts) for overdue item "' || COALESCE(p_title, 'Untitled Item') || '"',
+        jsonb_build_object('member_id', p_assignee_id, 'point_delta', v_points, 'item_id', p_item_id, 'delay_event_id', v_delay_id, 'event_type', v_event_type),
+        'act:score:' || v_ledger_id::text
+      ) ON CONFLICT (dedup_key) DO NOTHING;
+
+      INSERT INTO public.notifications (
+        user_id, change_event_id, title, message, event_type, entity_type, entity_id, action_url
+      ) VALUES (
+        p_assignee_id, NULL, 'Performance Score Adjusted',
+        'Score changed by ' || v_points::text || ' pts due to overdue item "' || COALESCE(p_title, 'Untitled Item') || '".',
+        'score_adjusted', 'item', p_item_id, '/#item-' || p_item_id::text
+      );
+    END IF;
+  END IF;
+
+  delay_event_id := v_delay_id;
+  points_applied := CASE WHEN v_ledger_id IS NOT NULL THEN v_points ELSE 0 END;
+  ledger_entry_id := v_ledger_id;
+  RETURN NEXT;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+
+REVOKE ALL ON FUNCTION public._record_single_overdue_item(UUID, TEXT, UUID, DATE, DATE, UUID, INTEGER, UUID[]) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public._record_single_overdue_item(UUID, TEXT, UUID, DATE, DATE, UUID, INTEGER, UUID[]) TO service_role;
+
 -- 7.1 record_overdue_events(p_as_of_date DATE DEFAULT NULL)
 -- Idempotent overdue scan safe under 10+ parallel connections & scheduled jobs.
 -- Uses server-side UTC date strictly; clients cannot supply custom evaluation dates.
@@ -485,12 +662,8 @@ DECLARE
   v_policy RECORD;
   v_points INTEGER := 0;
   v_item RECORD;
-  v_delay_id UUID;
-  v_ledger_id UUID;
-  v_ce_id UUID;
   v_admin_users UUID[] := '{}';
-  v_notify_users UUID[] := '{}';
-  v_rec RECORD;
+  v_res RECORD;
 BEGIN
   v_is_backend := public._is_trusted_backend_context();
 
@@ -530,124 +703,29 @@ BEGIN
       AND i.status NOT IN ('Approved', 'Scheduled', 'Posted', 'Cancelled')
     ORDER BY i.id
   LOOP
-    v_delay_id := NULL;
-    v_ledger_id := NULL;
-    v_ce_id := NULL;
-
-    INSERT INTO public.item_delay_events (
-      item_id, member_id, original_due_date, effective_due_date, event_type
-    ) VALUES (
-      v_item.id, v_item.assignee_id, v_item.original_due_date, v_item.due_date, 'overdue_initial'
+    SELECT * INTO v_res
+    FROM public._record_single_overdue_item(
+      v_item.id,
+      v_item.title,
+      v_item.assignee_id,
+      v_item.original_due_date,
+      v_item.due_date,
+      v_policy.id,
+      v_points,
+      v_admin_users
     )
-    ON CONFLICT ON CONSTRAINT uq_item_delay_event DO NOTHING
-    RETURNING id INTO v_delay_id;
+    LIMIT 1;
 
-    -- Only the single winning transaction proceeds for this overdue event
-    IF v_delay_id IS NULL THEN
+    IF v_res.delay_event_id IS NULL THEN
       CONTINUE;
     END IF;
 
-    INSERT INTO public.activity_events (
-      event_type, entity_type, entity_id, actor_id, actor_name, summary, metadata, dedup_key
-    ) VALUES (
-      'task_overdue',
-      'item',
-      v_item.id,
-      NULL,
-      'System',
-      'Item "' || COALESCE(v_item.title, 'Untitled Item') || '" missed deadline ' || v_item.due_date::text,
-      jsonb_build_object(
-        'delay_event_id', v_delay_id,
-        'original_due_date', v_item.original_due_date,
-        'effective_due_date', v_item.due_date
-      ),
-      'act:delay:' || v_delay_id::text
-    ) ON CONFLICT (dedup_key) DO NOTHING;
-
-    v_notify_users := v_admin_users;
-    IF v_item.assignee_id IS NOT NULL AND v_item.assignee_id <> ALL(v_notify_users) THEN
-      v_notify_users := array_append(v_notify_users, v_item.assignee_id);
-    END IF;
-
-    IF array_length(v_notify_users, 1) > 0 THEN
-      INSERT INTO public.change_events (
-        entity_type, entity_id, change_type, field_name, old_value, new_value,
-        actor_id, actor_name, affected_user_ids, summary, metadata, dedup_key
-      ) VALUES (
-        'item', v_item.id, 'item_overdue', 'due_date', v_item.original_due_date::text, v_item.due_date::text,
-        NULL, 'System', v_notify_users,
-        'Item "' || COALESCE(v_item.title, 'Untitled Item') || '" became overdue',
-        jsonb_build_object('delay_event_id', v_delay_id, 'due_date', v_item.due_date),
-        'ce:delay:' || v_delay_id::text
-      )
-      ON CONFLICT (dedup_key) DO NOTHING
-      RETURNING id INTO v_ce_id;
-
-      IF v_ce_id IS NOT NULL THEN
-        FOR v_rec IN SELECT unnest(v_notify_users) AS uid LOOP
-          INSERT INTO public.notifications (
-            user_id, change_event_id, title, message, event_type, entity_type, entity_id, action_url
-          ) VALUES (
-            v_rec.uid, v_ce_id, 'Item Overdue',
-            'Item "' || COALESCE(v_item.title, 'Untitled Item') || '" is past due date ' || v_item.due_date::text || '.',
-            'task_overdue', 'item', v_item.id, '/#item-' || v_item.id::text
-          ) ON CONFLICT (user_id, change_event_id) DO NOTHING;
-        END LOOP;
-      END IF;
-    END IF;
-
-    -- Apply score penalty only when an active penalty policy has negative point_delta and task is assigned
-    IF v_policy.id IS NOT NULL AND v_points <> 0 AND v_item.assignee_id IS NOT NULL THEN
-      INSERT INTO public.score_ledger (
-        event_id, member_id, item_id, delay_event_id, policy_id,
-        entry_type, point_delta, reason, actor_id, source_event_type, source_event_id, metadata
-      ) VALUES (
-        'delay:' || v_delay_id::text,
-        v_item.assignee_id,
-        v_item.id,
-        v_delay_id,
-        v_policy.id,
-        'penalty',
-        v_points,
-        'Missed due date (' || v_item.due_date::text || ') for "' || COALESCE(v_item.title, 'Untitled Item') || '"',
-        NULL,
-        'overdue_task',
-        v_delay_id,
-        jsonb_build_object('original_due_date', v_item.original_due_date, 'effective_due_date', v_item.due_date)
-      )
-      ON CONFLICT (event_id) DO NOTHING
-      RETURNING id INTO v_ledger_id;
-
-      IF v_ledger_id IS NOT NULL THEN
-        INSERT INTO public.activity_events (
-          event_type, entity_type, entity_id, actor_id, actor_name, summary, metadata, dedup_key
-        ) VALUES (
-          'score_adjusted',
-          'score',
-          v_ledger_id,
-          NULL,
-          'System',
-          'Score adjusted (' || v_points::text || ' pts) for overdue item "' || COALESCE(v_item.title, 'Untitled Item') || '"',
-          jsonb_build_object('member_id', v_item.assignee_id, 'point_delta', v_points, 'item_id', v_item.id, 'delay_event_id', v_delay_id),
-          'act:score:' || v_ledger_id::text
-        ) ON CONFLICT (dedup_key) DO NOTHING;
-
-        INSERT INTO public.notifications (
-          user_id, change_event_id, title, message, event_type, entity_type, entity_id, action_url
-        ) VALUES (
-          v_item.assignee_id, NULL, 'Performance Score Adjusted',
-          'Score changed by ' || v_points::text || ' pts due to overdue item "' || COALESCE(v_item.title, 'Untitled Item') || '".',
-          'score_adjusted', 'item', v_item.id, '/#item-' || v_item.id::text
-        );
-      END IF;
-    END IF;
-
-    delay_event_id := v_delay_id;
+    delay_event_id := v_res.delay_event_id;
     item_id := v_item.id;
     member_id := v_item.assignee_id;
     IF v_is_backend OR public.user_role() = 'admin' OR v_item.assignee_id = auth.uid() THEN
-      points_applied := CASE WHEN v_ledger_id IS NOT NULL THEN v_points ELSE 0 END;
-      ledger_entry_id := v_ledger_id;
+      points_applied := COALESCE(v_res.points_applied, 0);
+      ledger_entry_id := v_res.ledger_entry_id;
     ELSE
       points_applied := NULL;
       ledger_entry_id := NULL;
@@ -677,7 +755,6 @@ DECLARE
   v_revision_id UUID;
   v_policy RECORD;
   v_points INTEGER := 0;
-  v_ledger_id UUID;
   v_notify_users UUID[] := '{}';
   v_admin_users UUID[] := '{}';
   v_ce_id UUID;
@@ -734,55 +811,42 @@ BEGIN
   SELECT COALESCE(full_name, 'Team Member') INTO v_actor_name
   FROM public.profiles WHERE id = v_uid;
 
-  -- Ensure overdue event is recorded idempotently if item already passed due_date
+  SELECT COALESCE(array_agg(id), '{}') INTO v_admin_users
+  FROM public.profiles WHERE role = 'admin' AND is_active = true;
+
+  -- Ensure overdue event & standard audit/notifications are recorded idempotently if item passed due_date
   IF v_today > v_item.due_date THEN
-    SELECT id INTO v_delay_event_id
-    FROM public.item_delay_events
-    WHERE item_id = v_item.id
-      AND original_due_date = v_item.original_due_date
-      AND event_type = 'overdue_initial';
-
-    IF v_delay_event_id IS NULL THEN
-      INSERT INTO public.item_delay_events (
-        item_id, member_id, original_due_date, effective_due_date, event_type
-      ) VALUES (
-        v_item.id, v_item.assignee_id, v_item.original_due_date, v_item.due_date, 'overdue_initial'
-      )
-      ON CONFLICT (item_id, original_due_date, event_type) DO NOTHING
-      RETURNING id INTO v_delay_event_id;
-
-      IF v_delay_event_id IS NOT NULL THEN
-        SELECT id, point_delta INTO v_policy
-        FROM public.penalty_policies
-        WHERE event_type = 'overdue_task' AND is_active = true
-        LIMIT 1;
-        IF FOUND AND v_policy.point_delta <> 0 AND v_item.assignee_id IS NOT NULL THEN
-          v_points := v_policy.point_delta;
-          INSERT INTO public.score_ledger (
-            event_id, member_id, item_id, delay_event_id, policy_id,
-            entry_type, point_delta, reason, actor_id, source_event_type, source_event_id
-          ) VALUES (
-            'delay:' || v_delay_event_id::text,
-            v_item.assignee_id, v_item.id, v_delay_event_id, v_policy.id,
-            'penalty', v_points,
-            'Missed due date (' || v_item.due_date::text || ') for "' || COALESCE(v_item.title, 'Untitled Item') || '"',
-            NULL, 'overdue_task', v_delay_event_id
-          ) ON CONFLICT (event_id) DO NOTHING
-          RETURNING id INTO v_ledger_id;
-        END IF;
-      ELSE
-        SELECT id INTO v_delay_event_id
-        FROM public.item_delay_events
-        WHERE item_id = v_item.id
-          AND original_due_date = v_item.original_due_date
-          AND event_type = 'overdue_initial';
-      END IF;
+    SELECT id, point_delta INTO v_policy
+    FROM public.penalty_policies
+    WHERE event_type = 'overdue_task' AND is_active = true
+    LIMIT 1;
+    IF FOUND THEN
+      v_points := v_policy.point_delta;
+    ELSE
+      v_points := 0;
     END IF;
+
+    PERFORM * FROM public._record_single_overdue_item(
+      v_item.id,
+      v_item.title,
+      v_item.assignee_id,
+      v_item.original_due_date,
+      v_item.due_date,
+      v_policy.id,
+      v_points,
+      v_admin_users
+    );
+
+    SELECT de.id INTO v_delay_event_id
+    FROM public.item_delay_events de
+    WHERE de.item_id = v_item.id
+    ORDER BY (de.effective_due_date = v_item.due_date) DESC, de.detected_at DESC, de.id DESC
+    LIMIT 1;
   ELSE
     SELECT id INTO v_delay_event_id
     FROM public.item_delay_events
     WHERE item_id = v_item.id
-    ORDER BY detected_at DESC
+    ORDER BY detected_at DESC, id DESC
     LIMIT 1;
   END IF;
 
@@ -878,6 +942,7 @@ DECLARE
   v_penalty RECORD;
   v_excuse_id UUID;
   v_reversal_id UUID;
+  v_created_reversal BOOLEAN := false;
 BEGIN
   IF NOT public.is_member() OR public.user_role() IS DISTINCT FROM 'admin' THEN
     RAISE EXCEPTION 'Only workspace administrators can excuse delays.';
@@ -913,28 +978,41 @@ BEGIN
   LIMIT 1;
 
   IF FOUND AND v_penalty.point_delta <> 0 THEN
-    INSERT INTO public.score_ledger (
-      event_id, member_id, item_id, delay_event_id, policy_id,
-      entry_type, point_delta, reason, actor_id, source_event_type, source_event_id, reversal_of_id
-    ) VALUES (
-      'reversal:' || v_penalty.id::text,
-      v_penalty.member_id,
-      v_penalty.item_id,
-      p_delay_event_id,
-      v_penalty.policy_id,
-      'reversal',
-      -v_penalty.point_delta,
-      'Excused delay: ' || trim(p_reason),
-      v_admin_id,
-      'delay_excused',
-      v_excuse_id,
-      v_penalty.id
-    )
-    ON CONFLICT (event_id) DO NOTHING
-    RETURNING id INTO v_reversal_id;
+    -- Reuse an existing manual reversal if admin_reverse_score_entry() ran first, so excusing never deadlocks.
+    SELECT id INTO v_reversal_id
+    FROM public.score_ledger
+    WHERE reversal_of_id = v_penalty.id
+    LIMIT 1;
 
     IF v_reversal_id IS NULL THEN
-      RAISE EXCEPTION 'Penalty entry % for delay event % has already been reversed.', v_penalty.id, p_delay_event_id;
+      INSERT INTO public.score_ledger (
+        event_id, member_id, item_id, delay_event_id, policy_id,
+        entry_type, point_delta, reason, actor_id, source_event_type, source_event_id, reversal_of_id
+      ) VALUES (
+        'reversal:' || v_penalty.id::text,
+        v_penalty.member_id,
+        v_penalty.item_id,
+        p_delay_event_id,
+        v_penalty.policy_id,
+        'reversal',
+        -v_penalty.point_delta,
+        'Excused delay: ' || trim(p_reason),
+        v_admin_id,
+        'delay_excused',
+        v_excuse_id,
+        v_penalty.id
+      )
+      ON CONFLICT (event_id) DO NOTHING
+      RETURNING id INTO v_reversal_id;
+
+      IF v_reversal_id IS NOT NULL THEN
+        v_created_reversal := true;
+      ELSE
+        SELECT id INTO v_reversal_id
+        FROM public.score_ledger
+        WHERE reversal_of_id = v_penalty.id
+        LIMIT 1;
+      END IF;
     END IF;
   END IF;
 
@@ -944,7 +1022,7 @@ BEGIN
     v_excuse_id, p_delay_event_id, v_admin_id, trim(p_reason), v_reversal_id
   );
 
-  IF v_reversal_id IS NOT NULL THEN
+  IF v_created_reversal THEN
     INSERT INTO public.activity_events (
       event_type, entity_type, entity_id, actor_id, actor_name, summary, metadata, dedup_key
     ) VALUES (
@@ -1089,9 +1167,11 @@ RETURNS UUID AS $$
 DECLARE
   v_admin_id UUID;
   v_admin_name TEXT := 'Admin';
+  v_trimmed_key TEXT;
   v_event_key TEXT;
   v_entry_type TEXT;
   v_ledger_id UUID;
+  v_existing RECORD;
 BEGIN
   IF NOT public.is_member() OR public.user_role() IS DISTINCT FROM 'admin' THEN
     RAISE EXCEPTION 'Only workspace administrators can adjust performance scores.';
@@ -1113,7 +1193,12 @@ BEGIN
   SELECT COALESCE(full_name, 'Admin') INTO v_admin_name
   FROM public.profiles WHERE id = v_admin_id;
 
-  v_event_key := COALESCE(NULLIF(trim(p_idempotency_key), ''), 'manual:' || gen_random_uuid()::text);
+  v_trimmed_key := NULLIF(trim(p_idempotency_key), '');
+  IF v_trimmed_key IS NOT NULL THEN
+    v_event_key := CASE WHEN v_trimmed_key LIKE 'manual:%' THEN v_trimmed_key ELSE 'manual:' || v_trimmed_key END;
+  ELSE
+    v_event_key := 'manual:' || gen_random_uuid()::text;
+  END IF;
   v_entry_type := CASE WHEN p_point_delta > 0 THEN 'reward' ELSE 'adjustment' END;
 
   INSERT INTO public.score_ledger (
@@ -1125,8 +1210,12 @@ BEGIN
   RETURNING id INTO v_ledger_id;
 
   IF v_ledger_id IS NULL THEN
-    SELECT id INTO v_ledger_id FROM public.score_ledger WHERE event_id = v_event_key;
-    RETURN v_ledger_id;
+    SELECT id, member_id, point_delta INTO v_existing
+    FROM public.score_ledger WHERE event_id = v_event_key;
+    IF v_existing.member_id IS DISTINCT FROM p_member_id OR v_existing.point_delta IS DISTINCT FROM p_point_delta THEN
+      RAISE EXCEPTION 'Idempotency key % already used for a different score adjustment payload.', v_event_key;
+    END IF;
+    RETURN v_existing.id;
   END IF;
 
   INSERT INTO public.activity_events (
@@ -1216,12 +1305,15 @@ LEFT JOIN LATERAL (
   WHERE r.item_id = i.id
 ) rev ON true
 LEFT JOIN LATERAL (
-  SELECT EXISTS (
-    SELECT 1
-    FROM public.item_delay_events de
-    JOIN public.item_delay_excuses ex2 ON ex2.delay_event_id = de.id
-    WHERE de.item_id = i.id
-  ) AS is_excused
+  SELECT COALESCE((
+    SELECT EXISTS (
+      SELECT 1 FROM public.item_delay_excuses ex2 WHERE ex2.delay_event_id = latest_de.id
+    )
+    FROM public.item_delay_events latest_de
+    WHERE latest_de.item_id = i.id
+    ORDER BY latest_de.detected_at DESC, latest_de.id DESC
+    LIMIT 1
+  ), false) AS is_excused
 ) ex ON true;
 
 CREATE OR REPLACE VIEW public.member_score_totals
@@ -1237,10 +1329,15 @@ SELECT
 FROM public.profiles p
 LEFT JOIN public.score_ledger l ON l.member_id = p.id
 WHERE public.is_member()
-  AND p.is_active = true
   AND (
-    public.user_role() = 'admin'
-    OR p.id = auth.uid()
+    (
+      public.user_role() = 'admin'
+      AND (
+        p.is_active = true
+        OR EXISTS (SELECT 1 FROM public.score_ledger sl WHERE sl.member_id = p.id)
+      )
+    )
+    OR (p.id = auth.uid() AND p.is_active = true)
   )
 GROUP BY p.id, p.full_name, p.role, p.is_active;
 
@@ -1321,19 +1418,19 @@ GRANT ALL ON TABLE public.penalty_policies TO service_role;
 
 REVOKE ALL ON TABLE public.item_delay_events FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON TABLE public.item_delay_events TO authenticated;
-GRANT ALL ON TABLE public.item_delay_events TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.item_delay_events TO service_role;
 
 REVOKE ALL ON TABLE public.item_delay_revisions FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON TABLE public.item_delay_revisions TO authenticated;
-GRANT ALL ON TABLE public.item_delay_revisions TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.item_delay_revisions TO service_role;
 
 REVOKE ALL ON TABLE public.item_delay_excuses FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON TABLE public.item_delay_excuses TO authenticated;
-GRANT ALL ON TABLE public.item_delay_excuses TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.item_delay_excuses TO service_role;
 
 REVOKE ALL ON TABLE public.score_ledger FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON TABLE public.score_ledger TO authenticated;
-GRANT ALL ON TABLE public.score_ledger TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.score_ledger TO service_role;
 
 REVOKE ALL ON public.item_accountability_summary FROM PUBLIC, anon;
 GRANT SELECT ON public.item_accountability_summary TO authenticated, service_role;

@@ -637,24 +637,73 @@ async function run() {
       assert(!r.ok, `Inactive/anon check failed — ${label} should have been rejected!`);
     }
 
-    // Append-only & non-admin RPC protection
+    // Append-only, TRUNCATE revoke, FK RESTRICT & non-admin RPC protection
     for (const [label, rRole, rUid, body] of [
       ['authenticated INSERT score_ledger', 'authenticated', v_admin, `INSERT INTO public.score_ledger (event_id, member_id, entry_type, point_delta, reason, source_event_type) VALUES ('forged', '${v_avani}'::uuid, 'reward', 100, 'forged', 'manual');`],
       ['authenticated UPDATE score_ledger', 'authenticated', v_admin, `UPDATE public.score_ledger SET point_delta = 999 WHERE member_id = '${v_avani}'::uuid;`],
       ['authenticated DELETE score_ledger', 'authenticated', v_admin, `DELETE FROM public.score_ledger WHERE member_id = '${v_avani}'::uuid;`],
       ['service_role UPDATE score_ledger', 'service_role', null, `UPDATE public.score_ledger SET point_delta = 999 WHERE member_id = '${v_avani}'::uuid;`],
+      ['service_role TRUNCATE score_ledger', 'service_role', null, `TRUNCATE TABLE public.score_ledger;`],
       ['non-admin admin_adjust_score', 'authenticated', v_avani, `PERFORM public.admin_adjust_score('${v_avani}'::uuid, 50, 'self reward');`],
-      ['non-admin excuse_item_delay', 'authenticated', v_avani, `PERFORM public.excuse_item_delay((SELECT id FROM public.item_delay_events WHERE item_id = '${overdueItemId}'::uuid), 'self excuse');`]
+      ['non-admin excuse_item_delay', 'authenticated', v_avani, `PERFORM public.excuse_item_delay((SELECT id FROM public.item_delay_events WHERE item_id = '${overdueItemId}'::uuid), 'self excuse');`],
+      ['zero admin_adjust_score', 'authenticated', v_admin, `PERFORM public.admin_adjust_score('${v_avani}'::uuid, 0, 'zero points test');`],
+      ['inactive target admin_adjust_score', 'authenticated', v_admin, `PERFORM public.admin_adjust_score('${v_inactive}'::uuid, 10, 'inactive target test');`]
     ]) {
       const r = await runAs(rRole, rUid, { body });
       assert(!r.ok, `Security/append-only check failed — ${label} should have been rejected!`);
     }
-    console.log('✓ VERIFIED [Test 10 & Visibility]: Append-only ledger & strict visibility matrix enforced.');
+
+    // Direct trigger function calls blocked and _record_single_overdue_item hidden from authenticated
+    const privHiddenRes = await runAs('authenticated', v_admin, {
+      body: `PERFORM public._record_single_overdue_item('${overdueItemId}'::uuid, 'x', '${v_avani}'::uuid, CURRENT_DATE, CURRENT_DATE, NULL, 0, '{}');`
+    });
+    assert(!privHiddenRes.ok, 'authenticated must NOT execute _record_single_overdue_item');
+
+    // [High #1] 'Cancelled' status-flip bypass attempts MUST be blocked
+    const bypassTestRes = await executeSingleSql(`
+      INSERT INTO public.items (title, content_type, pillar, post_date, due_date, status, assignee_id, created_by)
+      VALUES ('Status Flip Bypass Target', 'Reel', 'Value', (now() AT TIME ZONE 'UTC')::date + 7, (now() AT TIME ZONE 'UTC')::date - 2, 'In Design/Edit', '${v_avani}'::uuid, '${v_admin}'::uuid)
+      RETURNING id;
+    `);
+    const bypassItemId = bypassTestRes.data.rows[0].id;
+    const cancelStepRes = await runAs('authenticated', v_avani, {
+      body: `UPDATE public.items SET status = 'Cancelled' WHERE id = '${bypassItemId}'::uuid;`
+    });
+    assert(cancelStepRes.ok, 'Legitimate status change to Cancelled should succeed');
+    const flipDirectDueRes = await runAs('authenticated', v_avani, {
+      body: `UPDATE public.items SET due_date = (now() AT TIME ZONE 'UTC')::date + 20 WHERE id = '${bypassItemId}'::uuid;`
+    });
+    assert(!flipDirectDueRes.ok, '[High #1] Changing due_date while Cancelled on past-due item must be rejected');
+    const flipReopenDueRes = await runAs('authenticated', v_avani, {
+      body: `UPDATE public.items SET status = 'In Design/Edit', due_date = (now() AT TIME ZONE 'UTC')::date + 20 WHERE id = '${bypassItemId}'::uuid;`
+    });
+    assert(!flipReopenDueRes.ok, '[High #1] Flipping Cancelled -> open with new due_date must be rejected');
+
+    // [High #3] FK ON DELETE RESTRICT preserves audit history while un-delayed drafts remain deletable
+    const draftDelRes = await runAs('authenticated', v_admin, {
+      declare: 'v_draft_id uuid;',
+      body: `
+        INSERT INTO public.items (title, content_type, pillar, post_date, status, created_by)
+        VALUES ('Deletable Draft', 'Post', 'Proof', CURRENT_DATE + 5, 'Idea', '${v_admin}'::uuid)
+        RETURNING id INTO v_draft_id;
+        DELETE FROM public.items WHERE id = v_draft_id;
+      `
+    });
+    assert(draftDelRes.ok, 'Deleting un-delayed draft item must still succeed');
+    const delayedDelRes = await runAs('authenticated', v_admin, {
+      body: `DELETE FROM public.items WHERE id = '${overdueItemId}'::uuid;`
+    });
+    assert(!delayedDelRes.ok, '[High #3] Deleting delayed item must be blocked cleanly by FK RESTRICT');
+    const usedPolDelRes = await runAs('authenticated', v_admin, {
+      body: `DELETE FROM public.penalty_policies WHERE event_type = 'overdue_task' AND is_active = true;`
+    });
+    assert(!usedPolDelRes.ok, '[High #3] Deleting used penalty policy must be blocked cleanly by FK RESTRICT');
+    console.log('✓ VERIFIED [Test 10, Visibility, Bypass & FK RESTRICT]: Append-only, Cancelled bypass guard, FK RESTRICT, and strict visibility matrix enforced.');
 
     // =========================================================================
-    // TESTS 11 & 13: EXCUSE REVERSAL + 10-WAY PARALLEL EXCUSE + LEDGER SUM + COMPLETION AFTER DELAY
+    // TESTS 11 & 13: EXCUSE, 10-WAY PARALLEL EXCUSE, REPEATED MISSED DEADLINES & REVERSE->EXCUSE ORDER
     // =========================================================================
-    console.log('\n--- TESTS 11 & 13: ADMIN EXCUSE, 10-WAY PARALLEL EXCUSE, LEDGER SUM & COMPLETION AFTER DELAY ---');
+    console.log('\n--- TESTS 11 & 13: ADMIN EXCUSE, REPEATED OVERDUE, REVERSE->EXCUSE & COMPLETION ---');
     const delayEvRes = await executeSingleSql(`SELECT id FROM public.item_delay_events WHERE item_id = '${overdueItemId}'::uuid;`);
     const delayEventId = delayEvRes.data.rows[0].id;
 
@@ -668,20 +717,62 @@ async function run() {
     const excuseSuccessCount = parallelExcuseCalls.filter((r) => r.ok).length;
     assert(excuseSuccessCount === 1, `Expected 1 winning parallel excuse_item_delay call, got ${excuseSuccessCount}`);
 
-    // Test admin_adjust_score idempotency
+    // [High #2] Repeated missed revised deadline on overdueItemId (currently revised to today + 8)
+    const futureScanCalls = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        runAs('service_role', null, {
+          body: `PERFORM * FROM public.record_overdue_events(((now() AT TIME ZONE 'UTC')::date + 10));`
+        })
+      )
+    );
+    assert(futureScanCalls.every((r) => r.ok), '[High #2] Repeated future scan calls must succeed cleanly');
+    const repeatStats = await executeSingleSql(`
+      SELECT
+        (SELECT COUNT(*)::int FROM public.item_delay_events WHERE item_id = '${overdueItemId}'::uuid AND event_type = 'overdue_revised') AS rev_delay_cnt,
+        (SELECT COUNT(*)::int FROM public.score_ledger WHERE item_id = '${overdueItemId}'::uuid AND entry_type = 'penalty') AS pen_cnt,
+        (SELECT is_excused FROM public.item_accountability_summary WHERE item_id = '${overdueItemId}'::uuid) AS latest_excused;
+    `);
+    const rs = repeatStats.data.rows[0];
+    assert(rs.rev_delay_cnt === 1 && rs.pen_cnt === 2 && rs.latest_excused === false, `[High #2] Repeated missed revised deadline must add 1 overdue_revised event, 2nd penalty, and reset is_excused=false; got ${JSON.stringify(rs)}`);
+
+    // [Medium #4] admin_reverse_score_entry() BEFORE excuse_item_delay() must NOT deadlock or double-credit
+    const revisedDelayRes = await executeSingleSql(`
+      SELECT de.id AS delay_id, sl.id AS ledger_id
+      FROM public.item_delay_events de
+      JOIN public.score_ledger sl ON sl.delay_event_id = de.id AND sl.entry_type = 'penalty'
+      WHERE de.item_id = '${overdueItemId}'::uuid AND de.event_type = 'overdue_revised';
+    `);
+    const revDelayId = revisedDelayRes.data.rows[0].delay_id;
+    const revPenaltyId = revisedDelayRes.data.rows[0].ledger_id;
+    const manualRevFirstRes = await runAs('authenticated', v_admin, {
+      body: `PERFORM public.admin_reverse_score_entry('${revPenaltyId}'::uuid, 'Manual reversal before formal excuse');`
+    });
+    assert(manualRevFirstRes.ok, 'Manual reversal before excuse failed: ' + JSON.stringify(manualRevFirstRes.error));
+    const excuseAfterRevRes = await runAs('authenticated', v_admin, {
+      body: `PERFORM public.excuse_item_delay('${revDelayId}'::uuid, 'Formal excuse after manual reversal');`
+    });
+    assert(excuseAfterRevRes.ok, '[Medium #4] excuse_item_delay after manual reversal failed: ' + JSON.stringify(excuseAfterRevRes.error));
+
+    // [Medium #6] admin_adjust_score idempotency key prefix & payload mismatch rejection
     const adjRun = await runAs('authenticated', v_admin, {
-      declare: 'v1 uuid; v2 uuid;',
+      declare: 'v1 uuid; v2 uuid; v_ev text;',
       body: `
-        v1 := public.admin_adjust_score('${v_avani}'::uuid, 15, 'On-time milestone bonus', '${overdueItemId}'::uuid, 'reward:test-1');
-        v2 := public.admin_adjust_score('${v_avani}'::uuid, 15, 'Duplicate retry bonus', '${overdueItemId}'::uuid, 'reward:test-1');
-        INSERT INTO tests.g1a_results (k, v) VALUES ('adj_idem', jsonb_build_object('same', v1 = v2, 'v1', v1))
+        v1 := public.admin_adjust_score('${v_avani}'::uuid, 15, 'On-time milestone bonus', '${overdueItemId}'::uuid, 'delay:no-collision');
+        v2 := public.admin_adjust_score('${v_avani}'::uuid, 15, 'Duplicate retry bonus', '${overdueItemId}'::uuid, 'delay:no-collision');
+        SELECT event_id INTO v_ev FROM public.score_ledger WHERE id = v1;
+        INSERT INTO tests.g1a_results (k, v) VALUES ('adj_idem', jsonb_build_object('same', v1 = v2, 'v1', v1, 'ev', v_ev))
         ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v;
       `
     });
-    assert(adjRun.ok && (await getRecordedResult('adj_idem')).same === true, 'Duplicate adjustment must return identical UUID without double credit');
+    const adjData = await getRecordedResult('adj_idem');
+    assert(adjRun.ok && adjData.same === true && adjData.ev === 'manual:delay:no-collision', `Adjust key prefix check failed: ${JSON.stringify(adjData)}`);
+    const adjId = adjData.v1;
+    const mismatchKeyRes = await runAs('authenticated', v_admin, {
+      body: `PERFORM public.admin_adjust_score('${v_avani}'::uuid, 99, 'Conflicting payload', '${overdueItemId}'::uuid, 'delay:no-collision');`
+    });
+    assert(!mismatchKeyRes.ok, '[Medium #6] Reusing idempotency key with different point_delta must be rejected');
 
     // Test admin_reverse_score_entry directly + reject double reversal
-    const adjId = (await getRecordedResult('adj_idem')).v1;
     const revAdjRes = await runAs('authenticated', v_admin, {
       body: `PERFORM public.admin_reverse_score_entry('${adjId}'::uuid, 'Reversing test bonus for audit');`
     });
@@ -690,6 +781,49 @@ async function run() {
       body: `PERFORM public.admin_reverse_score_entry('${adjId}'::uuid, 'Duplicate reversal attempt');`
     });
     assert(!dupRevAdjRes.ok, 'Duplicate admin_reverse_score_entry must be rejected');
+
+    // [Medium #7] Unscanned overdue item revised via submit_item_delay_revision emits identical audit/notifications
+    const unscannedRes = await executeSingleSql(`
+      INSERT INTO public.items (title, content_type, pillar, post_date, due_date, status, assignee_id, created_by)
+      VALUES ('Unscanned Overdue Revision', 'Reel', 'Offer', (now() AT TIME ZONE 'UTC')::date + 7, (now() AT TIME ZONE 'UTC')::date - 2, 'In Design/Edit', '${v_sanchit}'::uuid, '${v_admin}'::uuid)
+      RETURNING id;
+    `);
+    const unscannedId = unscannedRes.data.rows[0].id;
+    const directRevRes = await runAs('authenticated', v_sanchit, {
+      body: `PERFORM public.submit_item_delay_revision('${unscannedId}'::uuid, 'Direct revision before overdue scan', ((now() AT TIME ZONE 'UTC')::date + 4));`
+    });
+    assert(directRevRes.ok, 'Direct revision on unscanned item failed: ' + JSON.stringify(directRevRes.error));
+    const unscannedAuditRes = await executeSingleSql(`
+      SELECT
+        (SELECT COUNT(*)::int FROM public.activity_events WHERE entity_id = '${unscannedId}'::uuid AND event_type = 'task_overdue') AS act_over,
+        (SELECT COUNT(*)::int FROM public.change_events WHERE entity_id = '${unscannedId}'::uuid AND change_type = 'item_overdue') AS ce_over,
+        (SELECT COUNT(*)::int FROM public.notifications WHERE user_id = '${v_sanchit}'::uuid AND entity_id = '${unscannedId}'::uuid AND event_type = 'score_adjusted') AS notif_score;
+    `);
+    const ua = unscannedAuditRes.data.rows[0];
+    assert(ua.act_over === 1 && ua.ce_over === 1 && ua.notif_score === 1, `[Medium #7] submit_item_delay_revision on unscanned overdue item must emit identical audit/notifications: ${JSON.stringify(ua)}`);
+
+    // [Medium #5 & Inactive Assignee] Inactive assignee gets 0-pt delay event; deactivated member remains visible to admin
+    const inactItemRes = await executeSingleSql(`
+      INSERT INTO public.items (title, content_type, pillar, post_date, due_date, status, assignee_id, created_by)
+      VALUES ('Inactive Assignee Item', 'Post', 'Value', (now() AT TIME ZONE 'UTC')::date + 7, (now() AT TIME ZONE 'UTC')::date - 2, 'In Design/Edit', '${v_inactive}'::uuid, '${v_admin}'::uuid)
+      RETURNING id;
+    `);
+    const inactItemId = inactItemRes.data.rows[0].id;
+    await runAs('service_role', null, { body: `PERFORM * FROM public.record_overdue_events();` });
+    const inactPenCntRes = await executeSingleSql(`SELECT COUNT(*)::int AS cnt FROM public.score_ledger WHERE item_id = '${inactItemId}'::uuid;`);
+    assert(inactPenCntRes.data.rows[0].cnt === 0, 'Inactive assignee must NOT receive a score_ledger penalty');
+
+    await executeSingleSql(`UPDATE public.profiles SET is_active = false WHERE id = '${v_sanchit}'::uuid;`);
+    const deactVisAdminRun = await runAs('authenticated', v_admin, {
+      declare: 'v_tot int;',
+      body: `
+        SELECT total_score::int INTO v_tot FROM public.member_score_totals WHERE member_id = '${v_sanchit}'::uuid;
+        INSERT INTO tests.g1a_results (k, v) VALUES ('deact_admin', jsonb_build_object('tot', v_tot))
+        ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v;
+      `
+    });
+    assert(deactVisAdminRun.ok && (await getRecordedResult('deact_admin')).tot === -20, '[Medium #5] Admin must still see deactivated member score totals (-20)');
+    await executeSingleSql(`UPDATE public.profiles SET is_active = true WHERE id = '${v_sanchit}'::uuid;`);
 
     // Complete delayed item -> fires task_completed_after_delay
     const completeDelayedRes = await runAs('authenticated', v_avani, {
@@ -713,8 +847,8 @@ async function run() {
     });
     assert(ledgerConsistencyRun.ok, 'ledger_sum failed');
     const lc = await getRecordedResult('ledger_sum');
-    assert(lc.sum === 0 && lc.view === 0 && lc.rows === 4 && lc.exc === true && lc.comp === 1, `Ledger consistency check failed: ${JSON.stringify(lc)}`);
-    console.log('✓ VERIFIED [Tests 11 & 13]: 10-way parallel excuse (+10), idempotent reward (+15) & direct admin reversal (-15) yielded 4 immutable rows (SUM=0), is_excused=true, completion after delay logged.');
+    assert(lc.sum === 0 && lc.view === 0 && lc.rows === 6 && lc.exc === true && lc.comp === 1, `Ledger consistency check failed: ${JSON.stringify(lc)}`);
+    console.log('✓ VERIFIED [Tests 11 & 13]: 10-way parallel excuse (+10), overdue_revised (-10), reverse->excuse (+10), reward (+15/-15) yielded 6 immutable rows (SUM=0), is_excused=true, completion logged.');
 
     // =========================================================================
     // TEST 14: EXISTING PHASE 1 SECURITY SUITE COMPATIBILITY WITH G1a APPLIED
@@ -737,10 +871,20 @@ async function run() {
     // =========================================================================
     // ROLLBACK CHECKPOINT: 20261130000000_g1_accountability_rollback.sql
     // =========================================================================
-    console.log('\n--- G1a ROLLBACK VERIFICATION ---');
+    console.log('\n--- G1a ROLLBACK VERIFICATION (POPULATED DB CLEANUP + SCHEMA PARITY) ---');
     await executeScript(g1aRollbackSql, '20261130000000_g1_accountability_rollback.sql');
     const postRollbackSnap = await captureFullSchemaSnapshot();
     diffSnapshots(postPhase1Snap, postRollbackSnap, 'G1a Rollback vs Post-Phase-1');
+
+    const postRollbackCleanup = await executeSingleSql(`
+      SELECT
+        (SELECT COUNT(*)::int FROM public.notifications WHERE event_type IN ('task_overdue', 'score_adjusted', 'score_reversed', 'revised_deadline_submitted')) AS notif_cnt,
+        (SELECT COUNT(*)::int FROM public.change_events WHERE change_type IN ('item_overdue', 'item_deadline_revised') OR (field_name = 'status' AND old_value = 'Cancelled' AND new_value = 'Idea')) AS ce_cnt,
+        (SELECT COUNT(*)::int FROM public.activity_events WHERE entity_type = 'score' OR event_type IN ('task_overdue', 'delay_reason_submitted', 'revised_deadline_submitted', 'delay_excused', 'task_completed_after_delay')) AS act_cnt;
+    `);
+    const prc = postRollbackCleanup.data.rows[0];
+    assert(prc.notif_cnt === 0 && prc.ce_cnt === 0 && prc.act_cnt === 0, `[Medium #8] Populated-DB rollback left G1a audit/notification rows: ${JSON.stringify(prc)}`);
+    console.log('✓ VERIFIED [Medium #8]: Zero orphaned G1a notifications, change_events, or activity_events after rollback.');
 
     // Re-apply cleanly after rollback to confirm re-run idempotency
     await executeScript(g1aSql, 'reapply 20261130000000_g1_accountability.sql');

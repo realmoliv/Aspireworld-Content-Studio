@@ -23,6 +23,9 @@ DROP FUNCTION IF EXISTS public.admin_reverse_score_entry(UUID, TEXT);
 REVOKE ALL ON FUNCTION public.admin_adjust_score(UUID, INTEGER, TEXT, UUID, TEXT) FROM PUBLIC, anon, authenticated, service_role;
 DROP FUNCTION IF EXISTS public.admin_adjust_score(UUID, INTEGER, TEXT, UUID, TEXT);
 
+REVOKE ALL ON FUNCTION public._record_single_overdue_item(UUID, TEXT, UUID, DATE, DATE, UUID, INTEGER, UUID[]) FROM PUBLIC, anon, authenticated, service_role;
+DROP FUNCTION IF EXISTS public._record_single_overdue_item(UUID, TEXT, UUID, DATE, DATE, UUID, INTEGER, UUID[]);
+
 REVOKE ALL ON FUNCTION public._is_trusted_backend_context() FROM PUBLIC, anon, authenticated, service_role;
 DROP FUNCTION IF EXISTS public._is_trusted_backend_context();
 
@@ -42,8 +45,22 @@ DROP TRIGGER IF EXISTS trg_protect_penalty_policy_audit ON public.penalty_polici
 DROP TRIGGER IF EXISTS trg_penalty_policies_updated_at ON public.penalty_policies;
 DROP FUNCTION IF EXISTS public.protect_penalty_policy_audit();
 
--- 3. Restore activity_events policy & constraint BEFORE dropping score_ledger (policy references score_ledger)
-DELETE FROM public.activity_events WHERE entity_type = 'score';
+-- 3. Remove G1a notifications/change/activity rows and restore activity_events policy BEFORE dropping score_ledger
+DELETE FROM public.notifications
+WHERE event_type IN ('task_overdue', 'score_adjusted', 'score_reversed', 'revised_deadline_submitted');
+
+DELETE FROM public.change_events
+WHERE change_type IN ('item_overdue', 'item_deadline_revised');
+
+DELETE FROM public.activity_events
+WHERE entity_type = 'score'
+   OR event_type IN (
+     'task_overdue',
+     'delay_reason_submitted',
+     'revised_deadline_submitted',
+     'delay_excused',
+     'task_completed_after_delay'
+   );
 
 DROP POLICY IF EXISTS "activity: select scoped" ON public.activity_events;
 
@@ -116,12 +133,14 @@ DROP TABLE IF EXISTS public.item_delay_revisions;
 DROP TABLE IF EXISTS public.item_delay_events;
 DROP TABLE IF EXISTS public.penalty_policies;
 
--- 5. Restore public.items columns and status constraint
+-- 5. Restore public.items columns and status constraint (without emitting spurious item_change_tracking noise)
 DROP INDEX IF EXISTS public.idx_items_due_date_open;
 
+ALTER TABLE public.items DISABLE TRIGGER trg_item_change_tracking;
 UPDATE public.items
 SET status = 'Idea'
 WHERE status = 'Cancelled';
+ALTER TABLE public.items ENABLE TRIGGER trg_item_change_tracking;
 
 ALTER TABLE public.items
   DROP CONSTRAINT IF EXISTS items_status_check;
