@@ -39,7 +39,9 @@ interface DetailDrawerProps {
   setToast: (msg: string) => void;
   currentUserName?: string;
   canWrite?: boolean;
+  canComment?: boolean;
   isAdmin?: boolean;
+  canDelete?: boolean;
   onUploadAsset?: (file: File, version: string) => Promise<any>;
   onDeleteAsset?: (assetId: string, storagePath?: string | null) => Promise<void>;
   onAddComment?: (text: string) => void;
@@ -56,13 +58,16 @@ export function DetailDrawer({
   onDuplicateNext,
   setToast,
   currentUserName,
-  canWrite = true,
-  isAdmin = true,
+  canWrite = false,
+  canComment = false,
+  isAdmin = false,
+  canDelete,
   onUploadAsset,
   onDeleteAsset,
   onAddComment,
   onDelete,
 }: DetailDrawerProps) {
+  const effectiveCanDelete = canDelete ?? isAdmin;
   const [tab, setTab] = useState<'brief' | 'copy' | 'shots' | 'assets' | 'review'>('brief');
   const [comment, setComment] = useState('');
 
@@ -75,6 +80,7 @@ export function DetailDrawer({
   }, [item.id, item.type]);
 
   const handleSlideChange = (index: number, val: string) => {
+    if (!canWrite) return;
     const next = [...slides];
     next[index] = val;
     setSlides(next);
@@ -82,13 +88,14 @@ export function DetailDrawer({
   };
 
   const handleAddSlide = () => {
-    if (slides.length >= 5) return;
+    if (!canWrite || slides.length >= 5) return;
     const next = [...slides, ''];
     setSlides(next);
     onCopy('onScreen', serializeCarouselSlides(next));
   };
 
   const handleRemoveSlide = (index: number) => {
+    if (!canWrite) return;
     if (slides.length <= 1) {
       const next = [''];
       setSlides(next);
@@ -107,7 +114,7 @@ export function DetailDrawer({
   };
 
   const addComment = () => {
-    if (!comment.trim()) return;
+    if (!canComment || !comment.trim()) return;
     if (onAddComment) {
       onAddComment(comment);
     } else {
@@ -143,9 +150,9 @@ export function DetailDrawer({
 
         <div className="drawer-toolbar">
           <Button onClick={copyBrief}>COPY BRIEF</Button>
-          <Button onClick={onDuplicate}>DUPLICATE</Button>
-          <Button onClick={onDuplicateNext}>NEXT MONTH</Button>
-          {onDelete && canWrite && (
+          {canWrite && <Button onClick={onDuplicate}>DUPLICATE</Button>}
+          {canWrite && <Button onClick={onDuplicateNext}>NEXT MONTH</Button>}
+          {onDelete && effectiveCanDelete && (
             <Button
               onClick={() => {
                 if (window.confirm(`Delete "${item.title || 'Untitled item'}"?`)) {
@@ -178,13 +185,16 @@ export function DetailDrawer({
                 <Field label="TITLE" required className="span-2">
                   <Input
                     value={item.title}
-                    onChange={(e) => onUpdate({ title: e.target.value })}
+                    disabled={!canWrite}
+                    onChange={(e) => canWrite && onUpdate({ title: e.target.value })}
                   />
                 </Field>
                 <Field label="CONTENT TYPE" required>
                   <Select
                     value={item.type}
+                    disabled={!canWrite}
                     onChange={(e) => {
+                      if (!canWrite) return;
                       const newType = e.target.value as ContentType;
                       const prevStandards = getChecklistForType(item.type);
                       const isDefaultOrEmpty =
@@ -215,7 +225,8 @@ export function DetailDrawer({
                 <Field label="PILLAR" required>
                   <Select
                     value={item.pillar}
-                    onChange={(e) => onUpdate({ pillar: e.target.value as Pillar })}
+                    disabled={!canWrite}
+                    onChange={(e) => canWrite && onUpdate({ pillar: e.target.value as Pillar })}
                   >
                     {pillars.map((x) => (
                       <option key={x}>{x}</option>
@@ -226,20 +237,24 @@ export function DetailDrawer({
                   <Input
                     type="date"
                     value={item.date}
-                    onChange={(e) => onUpdate({ date: e.target.value })}
+                    disabled={!canWrite}
+                    onChange={(e) => canWrite && onUpdate({ date: e.target.value })}
                   />
                 </Field>
                 <Field label="TIME">
                   <Input
                     type="time"
                     value={item.time}
-                    onChange={(e) => onUpdate({ time: e.target.value })}
+                    disabled={!canWrite}
+                    onChange={(e) => canWrite && onUpdate({ time: e.target.value })}
                   />
                 </Field>
                 <Field label="ASSIGNEE" required>
                   <Select
                     value={item.assigneeId || teamMembers?.find((m) => m.full_name === item.assignee)?.id || ''}
+                    disabled={!canWrite}
                     onChange={(e) => {
+                      if (!canWrite) return;
                       const selectedId = e.target.value;
                       if (!selectedId) {
                         onUpdate({ assignee: '', assigneeId: null });
@@ -273,7 +288,8 @@ export function DetailDrawer({
                 <Field label="STATUS">
                   <Select
                     value={item.status}
-                    onChange={(e) => onUpdate({ status: e.target.value as any })}
+                    disabled={!canWrite}
+                    onChange={(e) => canWrite && onUpdate({ status: e.target.value as any })}
                   >
                     {statuses.map((x) => (
                       <option key={x}>{x}</option>
@@ -283,7 +299,8 @@ export function DetailDrawer({
                 <Field label="GOAL">
                   <Select
                     value={item.goal}
-                    onChange={(e) => onUpdate({ goal: e.target.value })}
+                    disabled={!canWrite}
+                    onChange={(e) => canWrite && onUpdate({ goal: e.target.value })}
                   >
                     {['Get Clients', 'Build Trust', 'Festive', 'Product/Merch'].map((x) => (
                       <option key={x}>{x}</option>
@@ -293,7 +310,8 @@ export function DetailDrawer({
                 <Field label="PRIORITY">
                   <Select
                     value={item.priority}
-                    onChange={(e) => onUpdate({ priority: e.target.value })}
+                    disabled={!canWrite}
+                    onChange={(e) => canWrite && onUpdate({ priority: e.target.value })}
                   >
                     {['Low', 'Normal', 'High'].map((x) => (
                       <option key={x}>{x}</option>
@@ -304,13 +322,14 @@ export function DetailDrawer({
                   <Textarea
                     rows={5}
                     value={item.brief}
+                    disabled={!canWrite}
                     placeholder="State the objective, sequence and outcome."
-                    onChange={(e) => onUpdate({ brief: e.target.value })}
+                    onChange={(e) => canWrite && onUpdate({ brief: e.target.value })}
                   />
                 </Field>
               </div>
 
-              <DetailReferences item={item} onUpdate={onUpdate} />
+              <DetailReferences item={item} onUpdate={onUpdate} canWrite={canWrite} />
 
               <div className="spec-block">
                 <span className="eyebrow">AUTO-ATTACHED SPECS</span>
@@ -333,14 +352,16 @@ export function DetailDrawer({
                       <strong>CAROUSEL SLIDES ({slides.length}/5)</strong>
                       <small>Max 5 slides allowed for carousels</small>
                     </div>
-                    <Button
-                      type="button"
-                      variant="primary"
-                      onClick={handleAddSlide}
-                      disabled={slides.length >= 5}
-                    >
-                      {slides.length >= 5 ? 'MAX 5 REACHED' : '+ ADD SLIDE'}
-                    </Button>
+                    {canWrite && (
+                      <Button
+                        type="button"
+                        variant="primary"
+                        onClick={handleAddSlide}
+                        disabled={slides.length >= 5}
+                      >
+                        {slides.length >= 5 ? 'MAX 5 REACHED' : '+ ADD SLIDE'}
+                      </Button>
+                    )}
                   </div>
                   <div className="carousel-slides-container">
                     {slides.map((slideText, idx) => (
@@ -352,7 +373,7 @@ export function DetailDrawer({
                               — {SLIDE_HINTS[idx] || `SLIDE ${idx + 1}`}
                             </span>
                           </span>
-                          {slides.length > 1 && (
+                          {canWrite && slides.length > 1 && (
                             <button
                               type="button"
                               className="carousel-btn-remove"
@@ -366,6 +387,7 @@ export function DetailDrawer({
                         <Textarea
                           rows={3}
                           value={slideText}
+                          disabled={!canWrite}
                           placeholder={`Enter on-screen text for slide ${idx + 1}...`}
                           onChange={(e) => handleSlideChange(idx, e.target.value)}
                         />
@@ -378,7 +400,8 @@ export function DetailDrawer({
                   <Textarea
                     rows={6}
                     value={item.copy.onScreen}
-                    onChange={(e) => onCopy('onScreen', e.target.value)}
+                    disabled={!canWrite}
+                    onChange={(e) => canWrite && onCopy('onScreen', e.target.value)}
                   />
                 </Field>
               )}
@@ -386,25 +409,32 @@ export function DetailDrawer({
                 <Textarea
                   rows={6}
                   value={item.copy.caption}
-                  onChange={(e) => onCopy('caption', e.target.value)}
+                  disabled={!canWrite}
+                  onChange={(e) => canWrite && onCopy('caption', e.target.value)}
                 />
               </Field>
               <Field label="HASHTAGS — MAX 5">
                 <Input
                   value={item.copy.hashtags}
+                  disabled={!canWrite}
                   onChange={(e) =>
-                    onCopy('hashtags', e.target.value.split(' ').slice(0, 5).join(' '))
+                    canWrite && onCopy('hashtags', e.target.value.split(' ').slice(0, 5).join(' '))
                   }
                 />
               </Field>
               <Field label="CALL TO ACTION" required>
-                <Input value={item.copy.cta} onChange={(e) => onCopy('cta', e.target.value)} />
+                <Input
+                  value={item.copy.cta}
+                  disabled={!canWrite}
+                  onChange={(e) => canWrite && onCopy('cta', e.target.value)}
+                />
               </Field>
               <Field label="VOICEOVER OR SCRIPT">
                 <Textarea
                   rows={8}
                   value={item.copy.script}
-                  onChange={(e) => onCopy('script', e.target.value)}
+                  disabled={!canWrite}
+                  onChange={(e) => canWrite && onCopy('script', e.target.value)}
                 />
               </Field>
             </div>
@@ -417,30 +447,34 @@ export function DetailDrawer({
                   <span className="eyebrow">PRODUCTION ORDER</span>
                   <h3>{isCarousel ? 'SLIDE LIST (MAX 5)' : 'SHOT / SLIDE LIST'}</h3>
                 </div>
-                <Button
-                  disabled={isCarousel && item.shots.length >= 5}
-                  onClick={() => {
-                    if (isCarousel && item.shots.length >= 5) return;
-                    onUpdate({
-                      shots: [
-                        ...item.shots,
-                        {
-                          order: String(item.shots.length + 1).padStart(2, '0'),
-                          visual: '',
-                          text: '',
-                        },
-                      ],
-                    });
-                  }}
-                >
-                  {isCarousel && item.shots.length >= 5 ? 'MAX 5 REACHED' : '+ ADD ROW'}
-                </Button>
+                {canWrite && (
+                  <Button
+                    disabled={isCarousel && item.shots.length >= 5}
+                    onClick={() => {
+                      if (!canWrite || (isCarousel && item.shots.length >= 5)) return;
+                      onUpdate({
+                        shots: [
+                          ...item.shots,
+                          {
+                            order: String(item.shots.length + 1).padStart(2, '0'),
+                            visual: '',
+                            text: '',
+                          },
+                        ],
+                      });
+                    }}
+                  >
+                    {isCarousel && item.shots.length >= 5 ? 'MAX 5 REACHED' : '+ ADD ROW'}
+                  </Button>
+                )}
               </div>
               {item.shots.map((s, index) => (
                 <div className="shot-row" key={index}>
                   <Input
                     value={s.order}
+                    disabled={!canWrite}
                     onChange={(e) => {
+                      if (!canWrite) return;
                       const n = [...item.shots];
                       n[index] = { ...s, order: e.target.value };
                       onUpdate({ shots: n });
@@ -450,7 +484,9 @@ export function DetailDrawer({
                     rows={2}
                     placeholder="Visual description"
                     value={s.visual}
+                    disabled={!canWrite}
                     onChange={(e) => {
+                      if (!canWrite) return;
                       const n = [...item.shots];
                       n[index] = { ...s, visual: e.target.value };
                       onUpdate({ shots: n });
@@ -460,7 +496,9 @@ export function DetailDrawer({
                     rows={2}
                     placeholder="Text on screen"
                     value={s.text}
+                    disabled={!canWrite}
                     onChange={(e) => {
+                      if (!canWrite) return;
                       const n = [...item.shots];
                       n[index] = { ...s, text: e.target.value };
                       onUpdate({ shots: n });
@@ -479,6 +517,7 @@ export function DetailDrawer({
               onDelete={onDeleteAsset || (async () => {})}
               canWrite={canWrite}
               isAdmin={isAdmin}
+              canDelete={effectiveCanDelete}
             />
           )}
 
@@ -494,21 +533,23 @@ export function DetailDrawer({
                     <span className="review-checklist-count">
                       {item.checklist.filter((c) => c.done).length} / {item.checklist.length} PASSED
                     </span>
-                    <Button
-                      type="button"
-                      onClick={() => {
-                        onUpdate({
-                          checklist: getChecklistForType(item.type).map((label) => ({
-                            label,
-                            done: false,
-                          })),
-                        });
-                        setToast(`Loaded standard ${item.type} checklist.`);
-                      }}
-                      title={`Reset to recommended criteria for ${item.type}`}
-                    >
-                      SYNC {item.type.toUpperCase()} STANDARD
-                    </Button>
+                    {canWrite && (
+                      <Button
+                        type="button"
+                        onClick={() => {
+                          onUpdate({
+                            checklist: getChecklistForType(item.type).map((label) => ({
+                              label,
+                              done: false,
+                            })),
+                          });
+                          setToast(`Loaded standard ${item.type} checklist.`);
+                        }}
+                        title={`Reset to recommended criteria for ${item.type}`}
+                      >
+                        SYNC {item.type.toUpperCase()} STANDARD
+                      </Button>
+                    )}
                   </div>
                 </div>
 
@@ -531,7 +572,9 @@ export function DetailDrawer({
                       <input
                         type="checkbox"
                         checked={c.done}
+                        disabled={!canWrite}
                         onChange={() => {
+                          if (!canWrite) return;
                           const n = [...item.checklist];
                           n[index] = { ...c, done: !c.done };
                           onUpdate({ checklist: n });
@@ -563,35 +606,41 @@ export function DetailDrawer({
                     </p>
                   </div>
                 ))}
-                <Field label="ADD COMMENT">
-                  <Textarea
-                    rows={3}
-                    value={comment}
-                    onChange={(e) => setComment(e.target.value)}
-                  />
-                </Field>
-                <Button onClick={addComment}>POST COMMENT</Button>
+                {canComment && (
+                  <>
+                    <Field label="ADD COMMENT">
+                      <Textarea
+                        rows={3}
+                        value={comment}
+                        onChange={(e) => setComment(e.target.value)}
+                      />
+                    </Field>
+                    <Button onClick={addComment}>POST COMMENT</Button>
+                  </>
+                )}
               </div>
 
-              <div className="approval">
-                <Button
-                  onClick={() => {
-                    onUpdate({ status: 'In Design/Edit' });
-                    setToast('Changes requested.');
-                  }}
-                >
-                  REQUEST CHANGES
-                </Button>
-                <Button
-                  variant="primary"
-                  onClick={() => {
-                    onUpdate({ status: 'Approved' });
-                    setToast('Item approved.');
-                  }}
-                >
-                  APPROVE
-                </Button>
-              </div>
+              {canWrite && (
+                <div className="approval">
+                  <Button
+                    onClick={() => {
+                      onUpdate({ status: 'In Design/Edit' });
+                      setToast('Changes requested.');
+                    }}
+                  >
+                    REQUEST CHANGES
+                  </Button>
+                  <Button
+                    variant="primary"
+                    onClick={() => {
+                      onUpdate({ status: 'Approved' });
+                      setToast('Item approved.');
+                    }}
+                  >
+                    APPROVE
+                  </Button>
+                </div>
+              )}
             </>
           )}
         </div>
@@ -600,7 +649,15 @@ export function DetailDrawer({
   );
 }
 
-function DetailReferences({ item, onUpdate }: { item: Item; onUpdate: (patch: Partial<Item>) => void }) {
+function DetailReferences({
+  item,
+  onUpdate,
+  canWrite = false,
+}: {
+  item: Item;
+  onUpdate: (patch: Partial<Item>) => void;
+  canWrite?: boolean;
+}) {
   const [collapsedIndices, setCollapsedIndices] = useState<Record<number, boolean>>({});
 
   const toggleCollapse = (idx: number) => {
@@ -608,6 +665,7 @@ function DetailReferences({ item, onUpdate }: { item: Item; onUpdate: (patch: Pa
   };
 
   const add = () => {
+    if (!canWrite) return;
     onUpdate({
       references: [
         ...item.references,
@@ -617,6 +675,7 @@ function DetailReferences({ item, onUpdate }: { item: Item; onUpdate: (patch: Pa
   };
 
   const remove = (index: number) => {
+    if (!canWrite) return;
     const next = item.references.filter((_, idx) => idx !== index);
     onUpdate({ references: next });
   };
@@ -628,7 +687,7 @@ function DetailReferences({ item, onUpdate }: { item: Item; onUpdate: (patch: Pa
           <span className="eyebrow">SOURCE MATERIAL</span>
           <h3>REFERENCES & EMBEDDED PREVIEWS</h3>
         </div>
-        <Button onClick={add}>+ ADD LINK</Button>
+        {canWrite && <Button onClick={add}>+ ADD LINK</Button>}
       </div>
 
       {item.references.length ? (
@@ -664,14 +723,16 @@ function DetailReferences({ item, onUpdate }: { item: Item; onUpdate: (patch: Pa
                     >
                       {isCollapsed ? 'EXPAND' : 'COLLAPSE'}
                     </button>
-                    <button
-                      type="button"
-                      className="reference-card-remove-btn"
-                      onClick={() => remove(index)}
-                      title="Remove reference"
-                    >
-                      ✕ REMOVE
-                    </button>
+                    {canWrite && (
+                      <button
+                        type="button"
+                        className="reference-card-remove-btn"
+                        onClick={() => remove(index)}
+                        title="Remove reference"
+                      >
+                        ✕ REMOVE
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -681,7 +742,9 @@ function DetailReferences({ item, onUpdate }: { item: Item; onUpdate: (patch: Pa
                       <Field label="REF TYPE">
                         <Select
                           value={r.type}
+                          disabled={!canWrite}
                           onChange={(e) => {
+                            if (!canWrite) return;
                             const n = [...item.references];
                             n[index] = { ...r, type: e.target.value };
                             onUpdate({ references: n });
@@ -703,8 +766,10 @@ function DetailReferences({ item, onUpdate }: { item: Item; onUpdate: (patch: Pa
                       <Field label="LABEL / TITLE">
                         <Input
                           value={r.label}
+                          disabled={!canWrite}
                           placeholder="e.g. Trendzilla — Hook reference"
                           onChange={(e) => {
+                            if (!canWrite) return;
                             const n = [...item.references];
                             n[index] = { ...r, label: e.target.value };
                             onUpdate({ references: n });
@@ -714,8 +779,10 @@ function DetailReferences({ item, onUpdate }: { item: Item; onUpdate: (patch: Pa
                       <Field label="REFERENCE LINK (URL)" className="span-2">
                         <Input
                           value={r.url}
+                          disabled={!canWrite}
                           placeholder="Paste YouTube, Vimeo, Drive, Instagram, Figma, Image, or Web URL..."
                           onChange={(e) => {
+                            if (!canWrite) return;
                             const n = [...item.references];
                             n[index] = { ...r, url: e.target.value };
                             onUpdate({ references: n });
@@ -725,8 +792,10 @@ function DetailReferences({ item, onUpdate }: { item: Item; onUpdate: (patch: Pa
                       <Field label="EDITOR INSTRUCTION / NOTES" className="span-2">
                         <Input
                           value={r.instruction}
+                          disabled={!canWrite}
                           placeholder="What should the editor copy or notice from this reference?"
                           onChange={(e) => {
+                            if (!canWrite) return;
                             const n = [...item.references];
                             n[index] = { ...r, instruction: e.target.value };
                             onUpdate({ references: n });

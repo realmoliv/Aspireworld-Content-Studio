@@ -15,13 +15,15 @@ export interface Database {
           full_name: string;
           role: 'admin' | 'editor' | 'reviewer';
           avatar_initials: string;
+          is_active?: boolean | null;
           created_at: string;
         };
         Insert: {
           id: string;
           full_name: string;
-          role: 'admin' | 'editor' | 'reviewer';
+          role?: 'admin' | 'editor' | 'reviewer';
           avatar_initials: string;
+          is_active?: boolean;
           created_at?: string;
         };
         Update: {
@@ -29,6 +31,7 @@ export interface Database {
           full_name?: string;
           role?: 'admin' | 'editor' | 'reviewer';
           avatar_initials?: string;
+          is_active?: boolean;
           created_at?: string;
         };
         Relationships: [];

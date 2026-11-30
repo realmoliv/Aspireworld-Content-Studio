@@ -142,7 +142,23 @@ export function saveLeadMetaCache(leadId: string, meta: Partial<Lead>) {
   }
 }
 
-export function useContentStudio(userId?: string) {
+export interface UseContentStudioOptions {
+  enabled?: boolean;
+  canAccessLeads?: boolean;
+  canWrite?: boolean;
+  canComment?: boolean;
+  canDelete?: boolean;
+}
+
+export function useContentStudio(userId?: string, options: UseContentStudioOptions = {}) {
+  const {
+    enabled = false,
+    canAccessLeads = false,
+    canWrite = false,
+    canComment = false,
+    canDelete = false,
+  } = options;
+
   const [items, setItems] = useState<Item[]>([]);
   const [leads, setLeads] = useState<Lead[]>([]);
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>(defaultTeamMembers);
@@ -152,8 +168,8 @@ export function useContentStudio(userId?: string) {
   const [isLoaded, setIsLoaded] = useState(false);
 
   // Fetch all registered team members from Supabase profiles
-  const fetchTeamMembers = useCallback(async () => {
-    if (!isSupabaseConfigured) return;
+  const fetchTeamMembers = useCallback(async (): Promise<TeamMember[]> => {
+    if (!isSupabaseConfigured || !enabled) return defaultTeamMembers;
     try {
       const { data, error: profErr } = await supabase
         .from('profiles')
@@ -165,7 +181,7 @@ export function useContentStudio(userId?: string) {
           setDbTablesMissing(true);
         }
         console.error('Error fetching team members from Supabase:', profErr);
-        return;
+        return defaultTeamMembers;
       }
 
       const dbMembers = (data || []).map((p: any) => ({
@@ -184,14 +200,16 @@ export function useContentStudio(userId?: string) {
       }
 
       setTeamMembers(combined);
+      return combined;
     } catch (e) {
       console.error('Failed to fetch team members:', e);
+      return defaultTeamMembers;
     }
-  }, []);
+  }, [enabled]);
 
   // Fetch all items with relations from Supabase
   const fetchItems = useCallback(async () => {
-    if (!isSupabaseConfigured) {
+    if (!isSupabaseConfigured || !enabled) {
       return;
     }
     try {
@@ -290,11 +308,14 @@ export function useContentStudio(userId?: string) {
       console.error('Failed to fetch items:', e);
       setError(e.message);
     }
-  }, []);
+  }, [enabled]);
 
   // Fetch leads
-  const fetchLeads = useCallback(async () => {
-    if (!isSupabaseConfigured) return;
+  const fetchLeads = useCallback(async (membersOverride?: TeamMember[]) => {
+    if (!isSupabaseConfigured || !enabled || !canAccessLeads) {
+      setLeads([]);
+      return;
+    }
     try {
       const { data, error: err } = await supabase
         .from('leads')
@@ -309,11 +330,12 @@ export function useContentStudio(userId?: string) {
       }
 
       const metaCache = getLeadMetaCache();
+      const memberList = membersOverride || teamMembers;
 
       setLeads(
         (data || []).map((l: any) => {
           const cached = metaCache[l.id] || {};
-          const matchedProfile = l.owner_id ? teamMembers.find((m) => m.id === l.owner_id) : null;
+          const matchedProfile = l.owner_id ? memberList.find((m) => m.id === l.owner_id) : null;
           const resolvedOwner =
             l.owner_name ||
             cached.owner ||
@@ -348,27 +370,60 @@ export function useContentStudio(userId?: string) {
     } catch (e: any) {
       console.error('Failed to fetch leads:', e);
     }
-  }, [teamMembers]);
+  }, [enabled, canAccessLeads, teamMembers]);
 
-  // Initial load
+  // Initial load gated strictly on authorized session and permissions
   useEffect(() => {
-    async function loadAll() {
-      setLoading(true);
-      if (isSupabaseConfigured) {
-        try {
-          await Promise.all([fetchItems(), fetchLeads(), fetchTeamMembers()]);
-        } catch {
-          // Handled
-        }
-      }
+    if (!enabled || (isSupabaseConfigured && !userId)) {
+      setItems([]);
+      setLeads([]);
+      setTeamMembers(defaultTeamMembers);
+      setError(null);
+      setDbTablesMissing(false);
+      setIsLoaded(false);
+      setLoading(false);
+      return;
+    }
+
+    if (!isSupabaseConfigured) {
       setIsLoaded(true);
       setLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+
+    async function loadAll() {
+      setLoading(true);
+      setIsLoaded(false);
+      setError(null);
+      try {
+        const members = await fetchTeamMembers();
+        if (cancelled) return;
+        await Promise.all([
+          fetchItems(),
+          canAccessLeads ? fetchLeads(members) : Promise.resolve(setLeads([])),
+        ]);
+      } catch {
+        // Handled
+      } finally {
+        if (!cancelled) {
+          setIsLoaded(true);
+          setLoading(false);
+        }
+      }
     }
     loadAll();
-  }, [fetchItems, fetchLeads, fetchTeamMembers]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, enabled, canAccessLeads, fetchItems, fetchTeamMembers]);
 
   // Mutations
   const updateItem = async (id: string, patch: Partial<Item>) => {
+    if (!enabled || !canWrite) return;
+
     // Optimistic UI update
     setItems((curr) => curr.map((item) => (item.id === id ? { ...item, ...patch } : item)));
 
@@ -391,7 +446,10 @@ export function useContentStudio(userId?: string) {
       if ('assigneeId' in patch) dbPatch.assignee_id = patch.assigneeId || null;
 
       if (Object.keys(dbPatch).length > 0) {
-        await supabase.from('items').update(dbPatch).eq('id', id);
+        const { error: updateErr } = await supabase.from('items').update(dbPatch).eq('id', id);
+        if (updateErr) {
+          console.error('Error updating item in Supabase:', updateErr);
+        }
       }
 
       // Handle checklist updates if present
@@ -533,6 +591,8 @@ export function useContentStudio(userId?: string) {
   };
 
   const updateCopy = async (id: string, key: keyof Item['copy'], value: string) => {
+    if (!enabled || !canWrite) return;
+
     setItems((curr) =>
       curr.map((item) =>
         item.id === id ? { ...item, copy: { ...item.copy, [key]: value } } : item
@@ -549,16 +609,21 @@ export function useContentStudio(userId?: string) {
     else if (key === 'script') patch.copy_script = value;
 
     try {
-      await supabase
+      const { error: copyErr } = await supabase
         .from('items')
         .update(patch)
         .eq('id', id);
+      if (copyErr) {
+        console.error('Error updating copy in Supabase:', copyErr);
+      }
     } catch (err) {
       console.error('Error updating copy in Supabase:', err);
     }
   };
 
   const createItem = async (preset?: Partial<Item>): Promise<Item | null> => {
+    if (!enabled || !canWrite) return null;
+
     const defaultItem: Item = {
       id: `i${Date.now()}`,
       title: preset?.title || 'Untitled item',
@@ -582,10 +647,12 @@ export function useContentStudio(userId?: string) {
 
     const next = { ...defaultItem, ...preset };
 
-    if (!isSupabaseConfigured || !userId) {
+    if (!isSupabaseConfigured) {
       setItems((v) => [...v, next]);
       return next;
     }
+
+    if (!userId) return null;
 
     try {
       const { data: created, error: createErr } = await supabase
@@ -637,20 +704,25 @@ export function useContentStudio(userId?: string) {
       return next;
     } catch (e) {
       console.error('Error creating item in Supabase:', e);
-      setItems((v) => [...v, next]);
-      return next;
+      return null;
     }
   };
 
   const deleteItem = async (itemId: string) => {
-    setItems((curr) => curr.filter((i) => i.id !== itemId));
-    if (!isSupabaseConfigured || !userId) return;
+    if (!enabled || !canDelete) {
+      throw new Error('Unauthorized: delete permission required.');
+    }
+    if (!isSupabaseConfigured || !userId) {
+      setItems((curr) => curr.filter((i) => i.id !== itemId));
+      return;
+    }
     try {
       const { error } = await supabase.from('items').delete().eq('id', itemId);
       if (error) {
         console.error('Error deleting item from Supabase:', error);
         throw error;
       }
+      setItems((curr) => curr.filter((i) => i.id !== itemId));
     } catch (e) {
       console.error('Error deleting item from Supabase:', e);
       throw e;
@@ -658,6 +730,8 @@ export function useContentStudio(userId?: string) {
   };
 
   const addComment = async (itemId: string, text: string, authorName = 'Team member') => {
+    if (!enabled || !canComment) return;
+
     const newComment = {
       id: `c${Date.now()}`,
       author: authorName,
@@ -665,26 +739,37 @@ export function useContentStudio(userId?: string) {
       time: 'Just now',
     };
 
-    setItems((curr) =>
-      curr.map((i) => (i.id === itemId ? { ...i, comments: [...i.comments, newComment] } : i))
-    );
-
-    if (!isSupabaseConfigured || !userId) return;
+    if (!isSupabaseConfigured || !userId) {
+      setItems((curr) =>
+        curr.map((i) => (i.id === itemId ? { ...i, comments: [...i.comments, newComment] } : i))
+      );
+      return;
+    }
 
     try {
-      await supabase.from('item_comments').insert({
+      const { error: commentErr } = await supabase.from('item_comments').insert({
         item_id: itemId,
         author_id: userId,
         body: text,
       });
+      if (commentErr) {
+        console.error('Error adding comment to Supabase:', commentErr);
+        return;
+      }
+      setItems((curr) =>
+        curr.map((i) => (i.id === itemId ? { ...i, comments: [...i.comments, newComment] } : i))
+      );
     } catch (e) {
       console.error('Error adding comment to Supabase:', e);
     }
   };
 
   const updateLead = async (leadId: string, patch: Partial<Lead>) => {
-    // 1. Immediately cache all lead metadata including status, previousStatus, and hold attributes
-    saveLeadMetaCache(leadId, {
+    if (!enabled || !canAccessLeads || !canWrite) {
+      throw new Error('Unauthorized: lead update permission required.');
+    }
+
+    const cachePayload: Partial<Lead> = {
       ...(patch.status !== undefined && { status: patch.status }),
       ...(patch.previousStatus !== undefined && { previousStatus: patch.previousStatus }),
       ...(patch.owner !== undefined && { owner: patch.owner }),
@@ -694,18 +779,24 @@ export function useContentStudio(userId?: string) {
       ...(patch.resumeDate !== undefined && { resumeDate: patch.resumeDate }),
       ...(patch.followUp !== undefined && { followUp: patch.followUp }),
       ...(patch.activityLog !== undefined && { activityLog: patch.activityLog }),
-    });
+    };
 
-    // 2. Optimistic UI update
-    setLeads((curr) => curr.map((l) => (l.id === leadId ? { ...l, ...patch } : l)));
-
-    if (!isSupabaseConfigured) return;
+    if (!isSupabaseConfigured) {
+      saveLeadMetaCache(leadId, cachePayload);
+      setLeads((curr) => curr.map((l) => (l.id === leadId ? { ...l, ...patch } : l)));
+      return;
+    }
 
     const isUUID = (val?: string | null) =>
       Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
 
-    // Local-only fallback lead: already updated in cache and state
+    // Non-UUID local lead record: only allowed when tables are missing
     if (!isUUID(leadId)) {
+      if (!dbTablesMissing) {
+        throw new Error('Invalid lead identifier.');
+      }
+      saveLeadMetaCache(leadId, cachePayload);
+      setLeads((curr) => curr.map((l) => (l.id === leadId ? { ...l, ...patch } : l)));
       return;
     }
 
@@ -751,6 +842,9 @@ export function useContentStudio(userId?: string) {
           throw error;
         }
       }
+
+      saveLeadMetaCache(leadId, cachePayload);
+      setLeads((curr) => curr.map((l) => (l.id === leadId ? { ...l, ...patch } : l)));
     } catch (e: any) {
       console.error('Error updating lead in Supabase:', e);
       throw e;
@@ -758,6 +852,8 @@ export function useContentStudio(userId?: string) {
   };
 
   const addLead = async () => {
+    if (!enabled || !canAccessLeads || !canWrite) return null;
+
     const isUUID = (val?: string | null) =>
       Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
 
@@ -786,17 +882,19 @@ export function useContentStudio(userId?: string) {
       ],
     };
 
-    saveLeadMetaCache(newLead.id, {
-      owner: newLead.owner,
-      ownerId: newLead.ownerId,
-      holdReason: newLead.holdReason,
-      resumeDate: newLead.resumeDate,
-      activityLog: newLead.activityLog,
-    });
+    if (!isSupabaseConfigured) {
+      saveLeadMetaCache(newLead.id, {
+        owner: newLead.owner,
+        ownerId: newLead.ownerId,
+        holdReason: newLead.holdReason,
+        resumeDate: newLead.resumeDate,
+        activityLog: newLead.activityLog,
+      });
+      setLeads((curr) => [...curr, newLead]);
+      return newLead;
+    }
 
-    setLeads((curr) => [...curr, newLead]);
-
-    if (!isSupabaseConfigured || !userId) return newLead;
+    if (!userId) return null;
 
     try {
       const insertPayload: any = {
@@ -836,20 +934,16 @@ export function useContentStudio(userId?: string) {
         throw insertErr;
       }
 
-      if (data) {
-        newLead.id = data.id;
-        saveLeadMetaCache(data.id, {
-          owner: newLead.owner,
-          ownerId: newLead.ownerId,
-          holdReason: newLead.holdReason,
-          resumeDate: newLead.resumeDate,
-          activityLog: newLead.activityLog,
-        });
-        setLeads((curr) =>
-          curr.map((l) => (l.id === newLead.id ? { ...l, id: data.id } : l))
-        );
-      }
-      return newLead;
+      const persistedLead = data ? { ...newLead, id: data.id } : newLead;
+      saveLeadMetaCache(persistedLead.id, {
+        owner: persistedLead.owner,
+        ownerId: persistedLead.ownerId,
+        holdReason: persistedLead.holdReason,
+        resumeDate: persistedLead.resumeDate,
+        activityLog: persistedLead.activityLog,
+      });
+      setLeads((curr) => [...curr, persistedLead]);
+      return persistedLead;
     } catch (e) {
       console.error('Error adding lead in Supabase:', e);
       throw e;
@@ -857,9 +951,14 @@ export function useContentStudio(userId?: string) {
   };
 
   const deleteLead = async (leadId: string) => {
-    setLeads((curr) => curr.filter((l) => l.id !== leadId));
+    if (!enabled || !canAccessLeads || !canDelete) {
+      throw new Error('Unauthorized: lead delete permission required.');
+    }
 
-    if (!isSupabaseConfigured) return;
+    if (!isSupabaseConfigured) {
+      setLeads((curr) => curr.filter((l) => l.id !== leadId));
+      return;
+    }
 
     try {
       const { error } = await supabase.from('leads').delete().eq('id', leadId);
@@ -867,6 +966,7 @@ export function useContentStudio(userId?: string) {
         console.error('Error deleting lead from Supabase:', error);
         throw error;
       }
+      setLeads((curr) => curr.filter((l) => l.id !== leadId));
     } catch (e) {
       console.error('Error deleting lead from Supabase:', e);
       throw e;
@@ -874,6 +974,9 @@ export function useContentStudio(userId?: string) {
   };
 
   const uploadAsset = async (itemId: string, file: File, versionLabel: string) => {
+    if (!enabled || !canWrite) {
+      throw new Error('Unauthorized: write permission required.');
+    }
     try {
       const result = await uploadAssetFile(itemId, file, versionLabel, userId);
       const newAsset = {
@@ -897,6 +1000,9 @@ export function useContentStudio(userId?: string) {
   };
 
   const removeAsset = async (itemId: string, assetId: string, storagePath?: string | null) => {
+    if (!enabled || !canDelete) {
+      throw new Error('Unauthorized: delete permission required.');
+    }
     try {
       if (assetId) {
         await deleteAssetFile(assetId, storagePath);

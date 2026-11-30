@@ -1,0 +1,280 @@
+Command exited with code 0.
+
+Command output:
+================================================================
+ ASPIRE WORLD — PHASE 1 DATABASE VERIFICATION & TEST HARNESS
+ Environment: Ephemeral Lakebase Postgres 17 (Isolated Test Stack)
+================================================================
+
+✓ Provisioned isolated database project: bitter-cake-38726771 (Lakebase Postgres 17)
+✓ Applied 9 statements for [Supabase Auth Emulation, Roles & Publication]
+✓ Applied 56 statements for [20261114000000_init.sql]
+✓ Applied 15 statements for [20261124170000_lead_tracker_enhancements.sql]
+✓ Applied 11 statements for [Baseline Grants]
+✓ VERIFIED: Shipped migrations (20261125000000 & 20261125000001) contain zero occurrences of neondb_owner.
+
+--- FAIL-CLOSED GUARD TEST (d): EMPTY DATABASE ---
+✓ Applied 126 statements for [guard-test-d: empty DB 20261125000000]
+✓ VERIFIED [Guard (d)]: Empty database (0 profiles) passed fail-closed guard cleanly.
+✓ Applied 53 statements for [guard-test-d: rollback empty DB back to baseline]
+
+--- SEEDING SYNTHETIC BASELINE PROFILES ---
+✓ Seeded 5 synthetic baseline accounts (no is_active column yet)
+
+--- CAPTURING FULL BASELINE SCHEMA SNAPSHOT ---
+Baseline tables=8, columns=75, constraints=26, indexes=8, policies=30, grants=142, functions=3, triggers=2, realtime=0
+
+--- FAIL-CLOSED GUARD TEST (a): NORMAL PATH (COLUMN ABSENT, PROFILES PRESENT) ---
+✓ VERIFIED [Guard (a)]: Normal path aborted cleanly with "ABORTED (Fail-Closed Guard): public.profiles has rows but zero active admin accounts." and rolled back (is_active remains absent).
+
+--- FAIL-CLOSED GUARD TEST (b): RUNBOOK STEPS 2-3 PRE-ADD + 3-USER ACTIVATION ---
+✓ Applied 2 statements for [Runbook Steps 2-3 pre-add & 3-user activation]
+
+--- APPLYING COLLABORATION MIGRATION (STAGE 1) ---
+✓ Applied 126 statements for [20261125000000_collaboration_system.sql]
+✓ VERIFIED [Guard (b)]: 20261125000000 succeeded after Steps 2-3 with zero blanket activation (3 active, 2 inactive preserved).
+
+--- CAPTURING PRE-HARDENING SNAPSHOT (CHECKPOINT A BASELINE) ---
+Pre-hardening realtime tables (6): activity_events, change_acknowledgements, change_events, comment_mentions, item_comments, notifications
+
+--- APPLYING SECURITY HARDENING MIGRATION (STAGE 2) ---
+✓ Applied 9 statements for [20261125000001_security_hardening.sql]
+
+--- ALLOWLIST VERIFICATION (SHIPPED ALLOWLIST VS TEST OVERRIDE) ---
+✓ VERIFIED [Shipped Allowlist]: Unknown role neondb_owner DENIED protected column change (Anonymous or unauthenticated requests cannot modify user roles or activation status.).
+⚠ [TEST-ONLY OVERRIDE] Overriding public.trusted_maintenance_roles() to include neondb_owner for isolated Lakebase verification ONLY!
+✓ Applied 1 statements for [TEST-ONLY allowlist override (+neondb_owner)]
+✓ VERIFIED [Test Override]: DBA protected change succeeded when neondb_owner added via test override.
+
+--- FAIL-CLOSED GUARD TEST (c) & ACTIVATION-PRESERVATION REGRESSION ---
+Recorded mixed activation states before reapplication: [{"id":"11111111-1111-1111-1111-111111111111","role":"admin","is_active":true},{"id":"22222222-2222-2222-2222-222222222222","role":"editor","is_active":true},{"id":"33333333-3333-3333-3333-333333333333","role":"editor","is_active":true},{"id":"44444444-4444-4444-4444-444444444444","role":"editor","is_active":false},{"id":"55555555-5555-5555-5555-555555555555","role":"editor","is_active":false}]
+✓ Applied 126 statements for [reapply 20261125000000_collaboration_system.sql]
+✓ Applied 9 statements for [reapply 20261125000001_security_hardening.sql]
+✓ VERIFIED [Guard (c)]: Reapplying migrations succeeded and preserved 100% of mixed (3 true, 2 false) activation states.
+⚠ [TEST-ONLY OVERRIDE] Re-applying public.trusted_maintenance_roles() test override for security-suite.sql ADV 19.6.
+✓ Applied 1 statements for [TEST-ONLY allowlist override (+neondb_owner)]
+✓ VERIFIED: Auth users (5) and profiles (5) counts 100% preserved.
+
+--- PER-TRANSACTION CONTEXT CAPTURE (tests.context_samples) ---
+Per-transaction captured context samples (raw JSON):
+[
+  {
+    "sample_name": "1_dba_neondb_owner",
+    "ctx": {
+      "auth_uid": null,
+      "jwt_claims": null,
+      "current_user": "neondb_owner",
+      "session_user": "neondb_owner",
+      "jwt_claim_role": null,
+      "effective_role_guc": "none"
+    }
+  },
+  {
+    "sample_name": "2_authenticated_owner",
+    "ctx": {
+      "auth_uid": "11111111-1111-1111-1111-111111111111",
+      "jwt_claims": null,
+      "current_user": "neondb_owner",
+      "session_user": "neondb_owner",
+      "jwt_claim_role": "authenticated",
+      "effective_role_guc": "authenticated"
+    }
+  },
+  {
+    "sample_name": "3_authenticated_forged_guc",
+    "ctx": {
+      "auth_uid": "22222222-2222-2222-2222-222222222222",
+      "jwt_claims": "{\"role\":\"service_role\"}",
+      "current_user": "neondb_owner",
+      "session_user": "neondb_owner",
+      "jwt_claim_role": "service_role",
+      "effective_role_guc": "authenticated"
+    }
+  },
+  {
+    "sample_name": "4_service_role",
+    "ctx": {
+      "auth_uid": null,
+      "jwt_claims": null,
+      "current_user": "neondb_owner",
+      "session_user": "neondb_owner",
+      "jwt_claim_role": "service_role",
+      "effective_role_guc": "service_role"
+    }
+  },
+  {
+    "sample_name": "5_anon",
+    "ctx": {
+      "auth_uid": null,
+      "jwt_claims": null,
+      "current_user": "neondb_owner",
+      "session_user": "neondb_owner",
+      "jwt_claim_role": "anon",
+      "effective_role_guc": "anon"
+    }
+  },
+  {
+    "sample_name": "6_bare_authenticator",
+    "ctx": {
+      "auth_uid": null,
+      "jwt_claims": null,
+      "current_user": "neondb_owner",
+      "session_user": "neondb_owner",
+      "jwt_claim_role": null,
+      "effective_role_guc": "authenticator"
+    }
+  }
+]
+ℹ NOTE: Lakebase Postgres non-superuser neondb_owner cannot run SET SESSION AUTHORIZATION (permission denied to set session authorization "authenticator"). Testing SET LOCAL ROLE authenticator instead.
+✓ VERIFIED: Bare authenticator role without SET ROLE service_role is DENIED.
+
+--- EXECUTING SECURITY TEST SUITE (18 REQUIREMENTS + ADVERSARIAL MATRIX) ---
+>>> SUCCESS: ALL 18 REQUIREMENTS + SIGNUP CONFLICT + ADVERSARIAL TRIGGER MATRIX PASSED! <<<
+✓ Applied 1 statements for [restore shipped trusted_maintenance_roles() before Checkpoint A]
+
+--- PREPARING DATA FOR TWO-STAGE INDEPENDENT ROLLBACK VERIFICATION ---
+
+--- CHECKPOINT A: ROLLING BACK 20261125000001_security_hardening.sql ---
+✓ Applied 10 statements for [20261125000001_security_hardening_rollback.sql]
+
+--- GENERATING DEFINITION-LEVEL DIFF: CHECKPOINT A (Post-Hardening-Rollback vs Pre-Hardening) ---
+✓ VERIFIED [tables]: 100% definition-level match (14 objects).
+✓ VERIFIED [columns]: 100% definition-level match (127 objects).
+✓ VERIFIED [constraints]: 100% definition-level match (49 objects).
+✓ VERIFIED [indexes]: 100% definition-level match (35 objects).
+✓ VERIFIED [policies]: 100% definition-level match (43 objects).
+✓ VERIFIED [grants]: 100% definition-level match (237 objects).
+✓ VERIFIED [functions]: 100% definition-level match (11 objects).
+✓ VERIFIED [triggers]: 100% definition-level match (9 objects).
+✓ VERIFIED [realtime]: 100% definition-level match (6 objects).
+  ✓ Function [handle_comment_collaboration_events]: def, owner=neondb_owner, prosecdef=true, proconfig=[search_path=public, pg_temp], proacl=[=X/neondb_owner,neondb_owner=X/neondb_owner,service_role=X/neondb_owner] exact match.
+  ✓ Function [handle_comment_mention_notification]: def, owner=neondb_owner, prosecdef=true, proconfig=[search_path=public, pg_temp], proacl=[=X/neondb_owner,neondb_owner=X/neondb_owner,service_role=X/neondb_owner] exact match.
+  ✓ Function [handle_item_change_tracking]: def, owner=neondb_owner, prosecdef=true, proconfig=[search_path=public, pg_temp], proacl=[=X/neondb_owner,neondb_owner=X/neondb_owner,service_role=X/neondb_owner] exact match.
+  ✓ Function [handle_lead_change_tracking]: def, owner=neondb_owner, prosecdef=true, proconfig=[search_path=public, pg_temp], proacl=[=X/neondb_owner,neondb_owner=X/neondb_owner,service_role=X/neondb_owner] exact match.
+  ✓ Function [handle_new_user]: def, owner=neondb_owner, prosecdef=true, proconfig=[search_path=public, pg_temp], proacl=[=X/neondb_owner,neondb_owner=X/neondb_owner,service_role=X/neondb_owner] exact match.
+  ✓ Function [is_member]: def, owner=neondb_owner, prosecdef=true, proconfig=[search_path=public, pg_temp], proacl=[authenticated=X/neondb_owner,neondb_owner=X/neondb_owner,service_role=X/neondb_owner] exact match.
+  ✓ Function [protect_comment_immutability]: def, owner=neondb_owner, prosecdef=true, proconfig=[search_path=public, pg_temp], proacl=[=X/neondb_owner,neondb_owner=X/neondb_owner,service_role=X/neondb_owner] exact match.
+  ✓ Function [protect_notification_fields]: def, owner=neondb_owner, prosecdef=true, proconfig=[search_path=public, pg_temp], proacl=[=X/neondb_owner,neondb_owner=X/neondb_owner,service_role=X/neondb_owner] exact match.
+  ✓ Function [protect_profile_privileges]: def, owner=neondb_owner, prosecdef=true, proconfig=[search_path=public, pg_temp], proacl=[=X/neondb_owner,neondb_owner=X/neondb_owner,service_role=X/neondb_owner] exact match.
+  ✓ Function [set_updated_at]: def, owner=neondb_owner, prosecdef=false, proconfig=[], proacl=[=X/neondb_owner,neondb_owner=X/neondb_owner,service_role=X/neondb_owner] exact match.
+  ✓ Function [user_role]: def, owner=neondb_owner, prosecdef=true, proconfig=[search_path=public, pg_temp], proacl=[authenticated=X/neondb_owner,neondb_owner=X/neondb_owner,service_role=X/neondb_owner] exact match.
+  ✓ Trigger [comment_mentions.trg_comment_mention_notification]: tgenabled=O, triggerdef exact match.
+  ✓ Trigger [item_comments.trg_comment_collaboration_events]: tgenabled=O, triggerdef exact match.
+  ✓ Trigger [item_comments.trg_protect_comment_immutability]: tgenabled=O, triggerdef exact match.
+  ✓ Trigger [items.trg_item_change_tracking]: tgenabled=O, triggerdef exact match.
+  ✓ Trigger [items.trg_items_updated_at]: tgenabled=O, triggerdef exact match.
+  ✓ Trigger [leads.trg_lead_change_tracking]: tgenabled=O, triggerdef exact match.
+  ✓ Trigger [leads.trg_leads_updated_at]: tgenabled=O, triggerdef exact match.
+  ✓ Trigger [notifications.trg_protect_notification_fields]: tgenabled=O, triggerdef exact match.
+  ✓ Trigger [profiles.trg_protect_profile_privileges]: tgenabled=O, triggerdef exact match.
+>>> CHECKPOINT A PASSED: protect_profile_privileges(), handle_new_user(), trusted_maintenance_roles() drop, triggers, ACLs, owners & proconfig restored 100%!
+
+--- CHECKPOINT B: ROLLING BACK 20261125000000_collaboration_system.sql ---
+✓ Applied 53 statements for [20261125000000_collaboration_system_rollback.sql]
+Post-rollback item_comments count (expected 3): 3
+Preserved lead comments in [_backup_lead_comments_20261125_113217] (expected 2): 2, rowsecurity=true
+✓ VERIFIED: Backup table has RLS enabled + forced and zero client grants.
+
+--- GENERATING DEFINITION-LEVEL DIFF: CHECKPOINT B (Post-Collaboration-Rollback vs Baseline) ---
+✓ VERIFIED [tables]: 100% definition-level match (8 objects).
+✓ VERIFIED [columns]: 100% definition-level match (75 objects).
+✓ VERIFIED [constraints]: 100% definition-level match (26 objects).
+✓ VERIFIED [indexes]: 100% definition-level match (8 objects).
+✓ VERIFIED [policies]: 100% definition-level match (30 objects).
+✓ VERIFIED [grants]: 100% definition-level match (142 objects).
+✓ VERIFIED [functions]: 100% definition-level match (3 objects).
+✓ VERIFIED [triggers]: 100% definition-level match (2 objects).
+✓ VERIFIED [realtime]: 100% definition-level match (0 objects).
+  ✓ Function [handle_new_user]: def, owner=neondb_owner, prosecdef=true, proconfig=[], proacl=[=X/neondb_owner,neondb_owner=X/neondb_owner,service_role=X/neondb_owner] exact match.
+  ✓ Function [set_updated_at]: def, owner=neondb_owner, prosecdef=false, proconfig=[], proacl=[=X/neondb_owner,neondb_owner=X/neondb_owner,service_role=X/neondb_owner] exact match.
+  ✓ Function [user_role]: def, owner=neondb_owner, prosecdef=true, proconfig=[], proacl=[=X/neondb_owner,neondb_owner=X/neondb_owner,service_role=X/neondb_owner] exact match.
+  ✓ Trigger [items.trg_items_updated_at]: tgenabled=O, triggerdef exact match.
+  ✓ Trigger [leads.trg_leads_updated_at]: tgenabled=O, triggerdef exact match.
+>>> CHECKPOINT B PASSED: Baseline tables, columns, defaults, constraints, indexes, policies, grants, functions, triggers, and realtime publication restored 100%!
+
+--- TESTING ATOMIC ROLLBACK FAILURE ON BACKUP MISMATCH ---
+✓ VERIFIED: Deliberate mismatch safely aborts with: TEST_DELIBERATE_ABORT: Backup row count (0) does not match source row count (5)
+
+--- RE-APPLYING MIGRATIONS AFTER FULL ROLLBACK (WITH RUNBOOK STEPS 2-3) ---
+✓ Applied 2 statements for [Runbook Steps 2-3 before post-rollback reapply]
+✓ Applied 126 statements for [reapply after rollback: 20261125000000_collaboration_system.sql]
+✓ Applied 9 statements for [reapply after rollback: 20261125000001_security_hardening.sql]
+✓ VERIFIED: Deliberately deactivated account remains is_active = false after full rollback and reapplication.
+⚠ [TEST-ONLY OVERRIDE] Re-applying public.trusted_maintenance_roles() test override for post-rollback security-suite.sql.
+✓ Applied 1 statements for [TEST-ONLY allowlist override (+neondb_owner)]
+✓ Applied 1 statements for [restore shipped trusted_maintenance_roles() after post-rollback suite]
+✓ Re-ran full security suite on re-applied schema: ALL REQUIREMENTS PASSED.
+
+--- RUNNING REALTIME ROLLBACK MATRIX (SECTION 2) ---
+✓ Applied 3 statements for [RT-matrix-clean-slate]
+✓ Applied 7 statements for [RT-(b) pre-published item_comments + apply twice]
+✓ Applied 1 statements for [RT-(b) rollback]
+✓ VERIFIED [RT-(b)]: item_comments pre-published + apply twice + rollback preserved item_comments and removed added tables.
+✓ Applied 7 statements for [RT-(c) item_comments unpublished + apply twice + rollback]
+✓ VERIFIED [RT-(c)]: item_comments unpublished + apply twice + rollback removed all 6 tables.
+✓ Applied 4 statements for [RT-missing-metadata check]
+✓ VERIFIED [RT-Missing-Record]: Missing metadata table left supabase_realtime unmodified.
+✓ Applied 12 statements for [RT-FOR-ALL-TABLES handling + restore Phase 1 publication]
+✓ VERIFIED [RT-FOR-ALL-TABLES]: supabase_realtime FOR ALL TABLES handled cleanly on apply and rollback.
+
+--- RUNNING SOURCE-SUBSTITUTED MUTATION TESTS (MUTATION COUNT: 8) ---
+  ✓ Control passed [REQ_14_COMMENT_SELECT] (hash=1a60da65975c...)
+✓ Applied 2 statements for [weaken: REQ_14_COMMENT_SELECT]
+✓ Applied 2 statements for [restore: REQ_14_COMMENT_SELECT]
+  ✓ Mutation caught [REQ_14_COMMENT_SELECT — Inactive/unprovisioned user comment SELECT]: failed with MUT_ERR:REQ_14_COMMENT_SELECT; restored hash=1a60da65975c... matches.
+  ✓ Control passed [REQ_15_LEAD_SELECT] (hash=84d6ab60da3c...)
+✓ Applied 2 statements for [weaken: REQ_15_LEAD_SELECT]
+✓ Applied 2 statements for [restore: REQ_15_LEAD_SELECT]
+  ✓ Mutation caught [REQ_15_LEAD_SELECT — Reviewer lead access exclusion]: failed with MUT_ERR:REQ_15_LEAD_SELECT; restored hash=84d6ab60da3c... matches.
+  ✓ Control passed [REQ_18_COMMENT_IMMUTABILITY] (hash=2bc42bd88ef1...)
+✓ Applied 1 statements for [weaken: REQ_18_COMMENT_IMMUTABILITY]
+✓ Applied 1 statements for [restore: REQ_18_COMMENT_IMMUTABILITY]
+  ✓ Mutation caught [REQ_18_COMMENT_IMMUTABILITY — Comment parent entity immutability]: failed with MUT_ERR:REQ_18_COMMENT_IMMUTABILITY; restored hash=2bc42bd88ef1... matches.
+✓ Applied 1 statements for [control-cleanup: REQ_15_LEAD_MENTION_ROLE]
+  ✓ Control passed [REQ_15_LEAD_MENTION_ROLE] (hash=f447d6a292ad...)
+✓ Applied 2 statements for [weaken: REQ_15_LEAD_MENTION_ROLE]
+✓ Applied 2 statements for [restore: REQ_15_LEAD_MENTION_ROLE]
+✓ Applied 1 statements for [cleanup: REQ_15_LEAD_MENTION_ROLE]
+  ✓ Mutation caught [REQ_15_LEAD_MENTION_ROLE — Mention role eligibility on leads]: failed with MUT_ERR:REQ_15_LEAD_MENTION_ROLE; restored hash=f447d6a292ad... matches.
+✓ Applied 1 statements for [control-cleanup: REQ_18_NOTIF_TIMESTAMP]
+  ✓ Control passed [REQ_18_NOTIF_TIMESTAMP] (hash=0c594c675946...)
+✓ Applied 1 statements for [weaken: REQ_18_NOTIF_TIMESTAMP]
+✓ Applied 1 statements for [restore: REQ_18_NOTIF_TIMESTAMP]
+✓ Applied 1 statements for [cleanup: REQ_18_NOTIF_TIMESTAMP]
+  ✓ Mutation caught [REQ_18_NOTIF_TIMESTAMP — Notification timestamp spoofing prevention]: failed with MUT_ERR:REQ_18_NOTIF_TIMESTAMP; restored hash=0c594c675946... matches.
+✓ Applied 1 statements for [control-cleanup: REQ_9C_DEMORGAN_GUARD]
+  ✓ Control passed [REQ_9C_DEMORGAN_GUARD] (hash=a6eb55acbf83...)
+✓ Applied 1 statements for [weaken: REQ_9C_DEMORGAN_GUARD]
+✓ Applied 1 statements for [restore: REQ_9C_DEMORGAN_GUARD]
+✓ Applied 1 statements for [cleanup: REQ_9C_DEMORGAN_GUARD]
+  ✓ Mutation caught [REQ_9C_DEMORGAN_GUARD — Privilege trigger guard simultaneous role + is_active bypass]: failed with MUT_ERR:REQ_9C_DEMORGAN_GUARD; restored hash=a6eb55acbf83... matches.
+✓ Applied 1 statements for [M7-setup-control-allowlist]
+✓ Applied 1 statements for [control-cleanup: SEC_ALLOWLIST_AUTHENTICATED]
+  ✓ Control passed [SEC_ALLOWLIST_AUTHENTICATED] (hash=2f45e9fd617b...)
+✓ Applied 1 statements for [weaken: SEC_ALLOWLIST_AUTHENTICATED]
+✓ Applied 1 statements for [restore: SEC_ALLOWLIST_AUTHENTICATED]
+✓ Applied 1 statements for [cleanup: SEC_ALLOWLIST_AUTHENTICATED]
+  ✓ Mutation caught [SEC_ALLOWLIST_AUTHENTICATED — Allowlist widened to include authenticated role]: failed with MUT_ERR:SEC_ALLOWLIST_AUTHENTICATED; restored hash=2f45e9fd617b... matches.
+✓ Applied 1 statements for [M7-restore-shipped-allowlist]
+✓ Applied 1 statements for [M8-seed-prepublished-baseline]
+✓ Applied 1 statements for [control-apply: RT_HARDCODED_ROLLBACK]
+  ✓ Control passed [RT_HARDCODED_ROLLBACK] (hash=dd60446d5423...)
+✓ Applied 2 statements for [weaken: RT_HARDCODED_ROLLBACK]
+✓ Applied 1 statements for [restore: RT_HARDCODED_ROLLBACK]
+✓ Applied 1 statements for [M8-seed-prepublished-baseline]
+  ✓ Mutation caught [RT_HARDCODED_ROLLBACK — Hardcoded Realtime rollback list drops pre-published item_comments]: failed with MUT_ERR:RT_HARDCODED_ROLLBACK; restored hash=dd60446d5423... matches.
+
+================================================================
+ >>> ALL VERIFICATION PASSES COMPLETED WITH 100% SUCCESS <<<
+ - Zero Blanket Profile Activation Verified
+ - Activation Preservation Across Reapplication Verified
+ - Security Test Suite + Conflict + Adversarial Trigger Matrix Passed
+ - Checkpoint A (Security-Hardening Rollback) Proven 100%
+ - Checkpoint B (Collaboration-System Rollback) Proven 100%
+ - Deactivated Account Remained Deactivated After Rollback & Reapply
+ - 8/8 Source-Substituted Policy, Trigger & Rollback Mutations Caught
+================================================================
+
+--- TEARING DOWN ISOLATED TEST DATABASE ---
+Successfully deleted isolated project: bitter-cake-38726771. Zero residual state.
+0

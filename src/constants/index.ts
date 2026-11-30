@@ -194,37 +194,48 @@ export const slug = (x: string) => x.toLowerCase().replace(/ /g, '-').replace(/\
 
 export function getUserDesignation(fullNameOrEmail?: string, role?: string, email?: string): string {
   const combined = `${fullNameOrEmail || ''} ${email || ''}`.toLowerCase();
+  if (role !== undefined) {
+    if (role === 'reviewer') return 'REVIEWER';
+    if (role === 'admin') return 'ADMIN / STRATEGIST';
+    if (role === 'editor') {
+      if (combined.includes('avani')) return 'DESIGNER';
+      if (combined.includes('sanchit')) return 'CINEMATOGRAPHER / EDITOR';
+      return 'EDITOR';
+    }
+    return 'TEAM MEMBER';
+  }
   if (combined.includes('avani')) {
     return 'DESIGNER';
   }
   if (combined.includes('sanchit')) {
     return 'CINEMATOGRAPHER / EDITOR';
   }
-  if (combined.includes('akshay') || role === 'admin') {
+  if (combined.includes('akshay')) {
     return 'ADMIN / STRATEGIST';
-  }
-  if (role === 'editor') {
-    return 'EDITOR';
-  }
-  if (role) {
-    return role.toUpperCase();
   }
   return 'CREATIVE / TEAM';
 }
 
 export function getUserTitleCaseDesignation(fullNameOrEmail?: string, role?: string, email?: string): string {
   const combined = `${fullNameOrEmail || ''} ${email || ''}`.toLowerCase();
+  if (role !== undefined) {
+    if (role === 'reviewer') return 'Reviewer';
+    if (role === 'admin') return 'Admin / Strategist';
+    if (role === 'editor') {
+      if (combined.includes('avani')) return 'Designer';
+      if (combined.includes('sanchit')) return 'Cinematographer / Editor';
+      return 'Editor';
+    }
+    return 'Team Member';
+  }
   if (combined.includes('avani')) {
     return 'Designer';
   }
   if (combined.includes('sanchit')) {
     return 'Cinematographer / Editor';
   }
-  if (combined.includes('akshay') || role === 'admin') {
+  if (combined.includes('akshay')) {
     return 'Admin / Strategist';
-  }
-  if (role === 'editor') {
-    return 'Editor';
   }
   return 'Creative';
 }

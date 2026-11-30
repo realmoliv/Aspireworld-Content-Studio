@@ -18,6 +18,7 @@ interface AssetUploadManagerProps {
   onDelete: (assetId: string, storagePath?: string | null) => Promise<void>;
   canWrite?: boolean;
   isAdmin?: boolean;
+  canDelete?: boolean;
 }
 
 export function AssetUploadManager({
@@ -25,9 +26,11 @@ export function AssetUploadManager({
   assets,
   onUpload,
   onDelete,
-  canWrite = true,
-  isAdmin = true,
+  canWrite = false,
+  isAdmin = false,
+  canDelete,
 }: AssetUploadManagerProps) {
+  const effectiveCanDelete = canDelete ?? isAdmin;
   const [version, setVersion] = useState<'v1' | 'v2' | 'final'>(() => {
     if (!assets || assets.length === 0) return 'v1';
     if (assets.length === 1) return 'v2';
@@ -40,7 +43,7 @@ export function AssetUploadManager({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleFile = async (file: File) => {
-    if (!file) return;
+    if (!canWrite || !file) return;
     setError(null);
 
     // 50MB check
@@ -88,6 +91,7 @@ export function AssetUploadManager({
   };
 
   const handleDelete = async (asset: Asset) => {
+    if (!effectiveCanDelete) return;
     if (!window.confirm(`Are you sure you want to delete ${asset.name}?`)) return;
     try {
       await onDelete(asset.id || '', asset.storage_path);
@@ -237,7 +241,7 @@ export function AssetUploadManager({
                 >
                   VIEW ↗
                 </button>
-                {isAdmin && (
+                {effectiveCanDelete && (
                   <button
                     type="button"
                     onClick={() => handleDelete(a)}

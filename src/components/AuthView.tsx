@@ -1,12 +1,12 @@
 import { useState } from 'react';
-import { useAuth } from '@/hooks/useAuth';
+import { isSupabaseConfigured } from '@/lib/supabase';
+import { signInWithPassword, signUpWithPassword } from '@/hooks/useAuth';
 
 interface AuthViewProps {
   onBypassDemo?: () => void;
 }
 
 export function AuthView({ onBypassDemo }: AuthViewProps) {
-  const { signIn, signUp, isSupabaseConfigured } = useAuth();
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -28,14 +28,14 @@ export function AuthView({ onBypassDemo }: AuthViewProps) {
           setLoading(false);
           return;
         }
-        const { error } = await signUp(email, password, fullName);
+        const { error } = await signUpWithPassword(email, password, fullName);
         if (error) {
           setErrorMessage(error.message);
         } else {
           setSuccessMessage('Account created! Please check your email to confirm, or sign in.');
         }
       } else {
-        const { error } = await signIn(email, password);
+        const { error } = await signInWithPassword(email, password);
         if (error) {
           setErrorMessage(error.message);
         }

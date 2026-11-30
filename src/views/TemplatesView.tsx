@@ -4,15 +4,16 @@ import { templates } from '@/constants';
 
 interface TemplatesViewProps {
   onUse: (preset: Partial<Item>) => void;
+  canWrite?: boolean;
 }
 
-export function TemplatesView({ onUse }: TemplatesViewProps) {
+export function TemplatesView({ onUse, canWrite = false }: TemplatesViewProps) {
   return (
     <>
       <SectionTitle
         eyebrow="REUSABLE SYSTEMS"
         title="BRIEF TEMPLATES"
-        action={<Button>+ NEW TEMPLATE</Button>}
+        action={canWrite ? <Button>+ NEW TEMPLATE</Button> : undefined}
       />
       <p className="page-intro">
         Start with a proven structure. Replace every placeholder before production.
@@ -26,26 +27,28 @@ export function TemplatesView({ onUse }: TemplatesViewProps) {
             <p>{t[2]}</p>
             <div className="template-footer">
               <span>{t[1] === 'Reel' ? '6' : '4'} CHECKS INCLUDED</span>
-              <Button
-                onClick={() =>
-                  onUse({
-                    title: t[0],
-                    type: t[1] as ContentType,
-                    brief: t[2],
-                    pillar: (t[0].includes('Offer')
-                      ? 'Offer'
-                      : t[0].includes('Festival')
-                        ? 'Festive'
-                        : t[0].includes('Behind')
-                          ? 'Behind the Scenes'
-                          : t[0].includes('Value')
-                            ? 'Value'
-                            : 'Proof') as Pillar,
-                  })
-                }
-              >
-                USE TEMPLATE
-              </Button>
+              {canWrite && (
+                <Button
+                  onClick={() =>
+                    onUse({
+                      title: t[0],
+                      type: t[1] as ContentType,
+                      brief: t[2],
+                      pillar: (t[0].includes('Offer')
+                        ? 'Offer'
+                        : t[0].includes('Festival')
+                          ? 'Festive'
+                          : t[0].includes('Behind')
+                            ? 'Behind the Scenes'
+                            : t[0].includes('Value')
+                              ? 'Value'
+                              : 'Proof') as Pillar,
+                    })
+                  }
+                >
+                  USE TEMPLATE
+                </Button>
+              )}
             </div>
           </article>
         ))}
