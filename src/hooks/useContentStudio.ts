@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { uploadAssetFile, deleteAssetFile, getSignedAssetUrl, formatFileSize } from '@/lib/storage';
-import { getChecklistForType, defaultTeamMembers } from '@/constants';
+import { getChecklistForType, defaultTeamMembers, getTeamMemberAvatar } from '@/constants';
 import type { Database } from '@/lib/database.types';
 import type { TeamMember, Lead, LeadActivity } from '@/types';
 
@@ -173,7 +173,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     try {
       const { data, error: profErr } = await supabase
         .from('profiles')
-        .select('id, full_name, role, avatar_initials')
+        .select('id, full_name, role, avatar_initials, avatar_url')
         .order('full_name', { ascending: true });
 
       if (profErr) {
@@ -184,11 +184,12 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         return defaultTeamMembers;
       }
 
-      const dbMembers = (data || []).map((p: any) => ({
+      const dbMembers: TeamMember[] = (data || []).map((p: any) => ({
         id: p.id,
         full_name: p.full_name,
         role: p.role || 'editor',
         avatar_initials: p.avatar_initials || '',
+        avatar_url: p.avatar_url || getTeamMemberAvatar(p.full_name, defaultTeamMembers).avatarUrl,
       }));
 
       // Combine with default team members so core members (Akshay, Avani, Sanchit) are always present

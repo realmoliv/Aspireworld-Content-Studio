@@ -1,9 +1,9 @@
 import { useState, useEffect } from 'react';
 import type { Item, ContentType, Pillar, TeamMember } from '@/types';
-import { Button, Field, Input, Textarea, Select, Pill } from '@/components/ui';
+import { Button, Field, Input, Textarea, Select, Pill, Avatar } from '@/components/ui';
 import { AssetUploadManager } from '@/components/AssetUploadManager';
 import { ReferenceEmbedPreview } from '@/components/ReferenceEmbedPreview';
-import { types, pillars, statuses, specMap, slug, getChecklistForType, getUserDesignation, getUserTitleCaseDesignation } from '@/constants';
+import { types, pillars, statuses, specMap, slug, getChecklistForType, getUserDesignation, getUserTitleCaseDesignation, getTeamMemberAvatar } from '@/constants';
 
 function parseCarouselSlides(onScreen: string): string[] {
   if (!onScreen || !onScreen.trim()) return [''];
@@ -278,12 +278,21 @@ export function DetailDrawer({
                       <option value="" disabled>No users available</option>
                     )}
                   </Select>
-                  {item.assignee && (
-                    <div className="assignee-role-badge">
-                      <span className="eyebrow">ROLE:</span>
-                      <strong>{getUserDesignation(item.assignee)}</strong>
-                    </div>
-                  )}
+                  {item.assignee && (() => {
+                    const assigneeAvatar = getTeamMemberAvatar(item.assigneeId || item.assignee, teamMembers);
+                    return (
+                      <div className="assignee-role-badge">
+                        <Avatar
+                          src={assigneeAvatar.avatarUrl}
+                          initials={assigneeAvatar.initials}
+                          name={item.assignee}
+                          size="sm"
+                        />
+                        <span className="eyebrow">ROLE:</span>
+                        <strong>{getUserDesignation(item.assignee)}</strong>
+                      </div>
+                    );
+                  })()}
                 </Field>
                 <Field label="STATUS">
                   <Select
@@ -588,24 +597,26 @@ export function DetailDrawer({
 
               <div className="comments">
                 <span className="eyebrow">REVIEW THREAD</span>
-                {item.comments.map((c, idx) => (
-                  <div key={idx}>
-                    <span className="avatar">
-                      {c.author
-                        .split(' ')
-                        .map((x) => x[0])
-                        .join('')}
-                    </span>
-                    <p>
-                      <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
-                        {c.author}
-                        <span className="comment-role-tag">{getUserDesignation(c.author)}</span>
-                      </strong>
-                      <small>{c.time}</small>
-                      {c.text}
-                    </p>
-                  </div>
-                ))}
+                {item.comments.map((c, idx) => {
+                  const authorAvatar = getTeamMemberAvatar(c.author, teamMembers);
+                  return (
+                    <div key={idx}>
+                      <Avatar
+                        src={authorAvatar.avatarUrl}
+                        initials={authorAvatar.initials}
+                        name={c.author}
+                      />
+                      <p>
+                        <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                          {c.author}
+                          <span className="comment-role-tag">{getUserDesignation(c.author)}</span>
+                        </strong>
+                        <small>{c.time}</small>
+                        {c.text}
+                      </p>
+                    </div>
+                  );
+                })}
                 {canComment && (
                   <>
                     <Field label="ADD COMMENT">

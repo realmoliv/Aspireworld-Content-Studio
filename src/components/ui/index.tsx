@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 
 interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: 'primary' | 'secondary';
@@ -64,6 +64,52 @@ export function Select({ children, className = '', ...props }: React.SelectHTMLA
 
 export function Pill({ children, tone = '', className = '', ...props }: React.HTMLAttributes<HTMLSpanElement> & { tone?: string }) {
   return <span className={`pill ${tone} ${className}`} {...props}>{children}</span>;
+}
+
+interface AvatarProps {
+  src?: string | null;
+  initials?: string | null;
+  name?: string | null;
+  size?: 'sm' | 'md';
+  className?: string;
+}
+
+/** Displays a team member photo inside `.avatar` with automatic fallback to initials on error. */
+export function Avatar({ src, initials, name, size = 'md', className = '' }: AvatarProps) {
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [src]);
+
+  const trimmedSrc = typeof src === 'string' ? src.trim() : '';
+  const fallbackText =
+    (initials && initials.trim()) ||
+    (name
+      ? name
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean)
+          .slice(0, 2)
+          .map((w) => w[0].toUpperCase())
+          .join('')
+      : 'AW');
+  const sizeClass = size === 'sm' ? 'avatar-sm' : '';
+
+  return (
+    <span className={`avatar ${sizeClass} ${className}`.trim()} title={name || undefined}>
+      {trimmedSrc && !imgError ? (
+        <img
+          src={trimmedSrc}
+          alt={name || 'Team member'}
+          loading="lazy"
+          onError={() => setImgError(true)}
+        />
+      ) : (
+        fallbackText
+      )}
+    </span>
+  );
 }
 
 interface SectionTitleProps {

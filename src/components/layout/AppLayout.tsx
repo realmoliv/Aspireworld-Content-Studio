@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Button } from '@/components/ui';
+import { Button, Avatar } from '@/components/ui';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import type { Theme } from '@/hooks/useTheme';
 
@@ -8,6 +8,7 @@ interface AppLayoutProps {
   children: React.ReactNode;
   profileName?: string;
   avatarInitials?: string;
+  avatarUrl?: string | null;
   roleTitle?: string;
   onSignOut?: () => void;
   onNewItem?: () => void;
@@ -21,6 +22,7 @@ export function AppLayout({
   children,
   profileName = '',
   avatarInitials = '',
+  avatarUrl = null,
   roleTitle = '',
   onSignOut,
   onNewItem,
@@ -97,7 +99,7 @@ export function AppLayout({
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
-            <span className="avatar">{avatarInitials}</span>
+            <Avatar src={avatarUrl} initials={avatarInitials} name={profileName} />
             <div>
               <strong>{profileName}</strong>
               <small>{roleTitle}</small>
@@ -158,7 +160,7 @@ export function AppLayout({
             <div className="mobile-drawer-foot">
               <div className="mobile-profile-card">
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                  <span className="avatar">{avatarInitials}</span>
+                  <Avatar src={avatarUrl} initials={avatarInitials} name={profileName} />
                   <div>
                     <strong>{profileName}</strong>
                     <small>{roleTitle}</small>
