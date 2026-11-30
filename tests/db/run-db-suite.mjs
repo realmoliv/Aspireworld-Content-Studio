@@ -387,9 +387,30 @@ async function run() {
     `;
     await executeScript(authSetupSql, 'Supabase Auth Emulation, Roles & Publication');
 
-    // 3. Apply baseline migrations
-    await executeScript(fs.readFileSync('supabase/migrations/20261114000000_init.sql', 'utf8'), '20261114000000_init.sql');
-    await executeScript(fs.readFileSync('supabase/migrations/20261124170000_lead_tracker_enhancements.sql', 'utf8'), '20261124170000_lead_tracker_enhancements.sql');
+    // 3. Apply baseline migrations + verify safe idempotent rerun & divergent-policy replacement
+    const initSql = fs.readFileSync('supabase/migrations/20261114000000_init.sql', 'utf8');
+    const leadEnhSql = fs.readFileSync('supabase/migrations/20261124170000_lead_tracker_enhancements.sql', 'utf8');
+    await executeScript(initSql, '20261114000000_init.sql');
+    await executeScript(`
+      DROP POLICY "profiles: select for authenticated" ON public.profiles;
+      CREATE POLICY "profiles: select for authenticated"
+        ON public.profiles FOR SELECT
+        TO public
+        USING (false);
+    `, 'Simulate Pre-Existing Divergent Production Policy');
+    await executeScript(initSql, '20261114000000_init.sql (Idempotent Rerun)');
+    const policyCheckRes = await executeSingleSql(`
+      SELECT roles::text AS roles, cmd, COALESCE(qual, '') AS qual
+      FROM pg_policies
+      WHERE schemaname = 'public' AND tablename = 'profiles' AND policyname = 'profiles: select for authenticated';
+    `);
+    const pRow = policyCheckRes.data?.rows?.[0];
+    if (!pRow || pRow.roles !== '{authenticated}' || pRow.cmd !== 'SELECT' || pRow.qual !== 'true') {
+      throw new Error(`Baseline policy rerun verification failed: ${JSON.stringify(pRow)}`);
+    }
+    console.log('✓ VERIFIED [Baseline Idempotency]: Divergent existing policy replaced and 20261114000000_init.sql rerun cleanly.');
+    await executeScript(leadEnhSql, '20261124170000_lead_tracker_enhancements.sql');
+    await executeScript(leadEnhSql, '20261124170000_lead_tracker_enhancements.sql (Idempotent Rerun)');
     await executeScript(`
       GRANT SELECT, INSERT, UPDATE, DELETE ON public.profiles TO authenticated;
       GRANT SELECT, INSERT, UPDATE, DELETE ON public.items TO authenticated;

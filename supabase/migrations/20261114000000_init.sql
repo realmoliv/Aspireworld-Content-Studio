@@ -228,12 +228,14 @@ ALTER TABLE public.leads            ENABLE ROW LEVEL SECURITY;
 -- ===================== profiles =====================
 
 -- All authenticated users can read all profiles (needed for assignee dropdowns)
+DROP POLICY IF EXISTS "profiles: select for authenticated" ON public.profiles;
 CREATE POLICY "profiles: select for authenticated"
   ON public.profiles FOR SELECT
   TO authenticated
   USING (true);
 
 -- Users can update only their own profile row
+DROP POLICY IF EXISTS "profiles: update own row" ON public.profiles;
 CREATE POLICY "profiles: update own row"
   ON public.profiles FOR UPDATE
   TO authenticated
@@ -244,18 +246,21 @@ CREATE POLICY "profiles: update own row"
 -- ===================== items =====================
 
 -- All authenticated users can read items
+DROP POLICY IF EXISTS "items: select for authenticated" ON public.items;
 CREATE POLICY "items: select for authenticated"
   ON public.items FOR SELECT
   TO authenticated
   USING (true);
 
 -- Admin or editor can create items
+DROP POLICY IF EXISTS "items: insert for admin/editor" ON public.items;
 CREATE POLICY "items: insert for admin/editor"
   ON public.items FOR INSERT
   TO authenticated
   WITH CHECK (public.user_role() IN ('admin', 'editor'));
 
 -- Admin can update any item; editor can update items they created or are assigned to
+DROP POLICY IF EXISTS "items: update for admin or owner/assignee editor" ON public.items;
 CREATE POLICY "items: update for admin or owner/assignee editor"
   ON public.items FOR UPDATE
   TO authenticated
@@ -275,6 +280,7 @@ CREATE POLICY "items: update for admin or owner/assignee editor"
   );
 
 -- Only admin can delete items
+DROP POLICY IF EXISTS "items: delete for admin" ON public.items;
 CREATE POLICY "items: delete for admin"
   ON public.items FOR DELETE
   TO authenticated
@@ -283,22 +289,26 @@ CREATE POLICY "items: delete for admin"
 
 -- ===================== item_references =====================
 
+DROP POLICY IF EXISTS "item_references: select for authenticated" ON public.item_references;
 CREATE POLICY "item_references: select for authenticated"
   ON public.item_references FOR SELECT
   TO authenticated
   USING (true);
 
+DROP POLICY IF EXISTS "item_references: insert for admin/editor" ON public.item_references;
 CREATE POLICY "item_references: insert for admin/editor"
   ON public.item_references FOR INSERT
   TO authenticated
   WITH CHECK (public.user_role() IN ('admin', 'editor'));
 
+DROP POLICY IF EXISTS "item_references: update for admin/editor" ON public.item_references;
 CREATE POLICY "item_references: update for admin/editor"
   ON public.item_references FOR UPDATE
   TO authenticated
   USING (public.user_role() IN ('admin', 'editor'))
   WITH CHECK (public.user_role() IN ('admin', 'editor'));
 
+DROP POLICY IF EXISTS "item_references: delete for admin/editor" ON public.item_references;
 CREATE POLICY "item_references: delete for admin/editor"
   ON public.item_references FOR DELETE
   TO authenticated
@@ -307,22 +317,26 @@ CREATE POLICY "item_references: delete for admin/editor"
 
 -- ===================== item_shots =====================
 
+DROP POLICY IF EXISTS "item_shots: select for authenticated" ON public.item_shots;
 CREATE POLICY "item_shots: select for authenticated"
   ON public.item_shots FOR SELECT
   TO authenticated
   USING (true);
 
+DROP POLICY IF EXISTS "item_shots: insert for admin/editor" ON public.item_shots;
 CREATE POLICY "item_shots: insert for admin/editor"
   ON public.item_shots FOR INSERT
   TO authenticated
   WITH CHECK (public.user_role() IN ('admin', 'editor'));
 
+DROP POLICY IF EXISTS "item_shots: update for admin/editor" ON public.item_shots;
 CREATE POLICY "item_shots: update for admin/editor"
   ON public.item_shots FOR UPDATE
   TO authenticated
   USING (public.user_role() IN ('admin', 'editor'))
   WITH CHECK (public.user_role() IN ('admin', 'editor'));
 
+DROP POLICY IF EXISTS "item_shots: delete for admin/editor" ON public.item_shots;
 CREATE POLICY "item_shots: delete for admin/editor"
   ON public.item_shots FOR DELETE
   TO authenticated
@@ -331,16 +345,19 @@ CREATE POLICY "item_shots: delete for admin/editor"
 
 -- ===================== item_assets =====================
 
+DROP POLICY IF EXISTS "item_assets: select for authenticated" ON public.item_assets;
 CREATE POLICY "item_assets: select for authenticated"
   ON public.item_assets FOR SELECT
   TO authenticated
   USING (true);
 
+DROP POLICY IF EXISTS "item_assets: insert for admin/editor" ON public.item_assets;
 CREATE POLICY "item_assets: insert for admin/editor"
   ON public.item_assets FOR INSERT
   TO authenticated
   WITH CHECK (public.user_role() IN ('admin', 'editor'));
 
+DROP POLICY IF EXISTS "item_assets: update for admin/editor" ON public.item_assets;
 CREATE POLICY "item_assets: update for admin/editor"
   ON public.item_assets FOR UPDATE
   TO authenticated
@@ -348,6 +365,7 @@ CREATE POLICY "item_assets: update for admin/editor"
   WITH CHECK (public.user_role() IN ('admin', 'editor'));
 
 -- Only admin can delete assets
+DROP POLICY IF EXISTS "item_assets: delete for admin" ON public.item_assets;
 CREATE POLICY "item_assets: delete for admin"
   ON public.item_assets FOR DELETE
   TO authenticated
@@ -356,23 +374,27 @@ CREATE POLICY "item_assets: delete for admin"
 
 -- ===================== item_checklist =====================
 
+DROP POLICY IF EXISTS "item_checklist: select for authenticated" ON public.item_checklist;
 CREATE POLICY "item_checklist: select for authenticated"
   ON public.item_checklist FOR SELECT
   TO authenticated
   USING (true);
 
+DROP POLICY IF EXISTS "item_checklist: insert for admin/editor" ON public.item_checklist;
 CREATE POLICY "item_checklist: insert for admin/editor"
   ON public.item_checklist FOR INSERT
   TO authenticated
   WITH CHECK (public.user_role() IN ('admin', 'editor'));
 
 -- All authenticated users can update checklist items (reviewers can toggle checkboxes)
+DROP POLICY IF EXISTS "item_checklist: update for authenticated" ON public.item_checklist;
 CREATE POLICY "item_checklist: update for authenticated"
   ON public.item_checklist FOR UPDATE
   TO authenticated
   USING (true)
   WITH CHECK (true);
 
+DROP POLICY IF EXISTS "item_checklist: delete for admin/editor" ON public.item_checklist;
 CREATE POLICY "item_checklist: delete for admin/editor"
   ON public.item_checklist FOR DELETE
   TO authenticated
@@ -381,18 +403,21 @@ CREATE POLICY "item_checklist: delete for admin/editor"
 
 -- ===================== item_comments =====================
 
+DROP POLICY IF EXISTS "item_comments: select for authenticated" ON public.item_comments;
 CREATE POLICY "item_comments: select for authenticated"
   ON public.item_comments FOR SELECT
   TO authenticated
   USING (true);
 
 -- All authenticated users can insert comments
+DROP POLICY IF EXISTS "item_comments: insert for authenticated" ON public.item_comments;
 CREATE POLICY "item_comments: insert for authenticated"
   ON public.item_comments FOR INSERT
   TO authenticated
   WITH CHECK (true);
 
 -- Users can update only their own comments
+DROP POLICY IF EXISTS "item_comments: update own comment" ON public.item_comments;
 CREATE POLICY "item_comments: update own comment"
   ON public.item_comments FOR UPDATE
   TO authenticated
@@ -400,6 +425,7 @@ CREATE POLICY "item_comments: update own comment"
   WITH CHECK (author_id = auth.uid());
 
 -- Only admin can delete comments
+DROP POLICY IF EXISTS "item_comments: delete for admin" ON public.item_comments;
 CREATE POLICY "item_comments: delete for admin"
   ON public.item_comments FOR DELETE
   TO authenticated
@@ -408,16 +434,19 @@ CREATE POLICY "item_comments: delete for admin"
 
 -- ===================== leads =====================
 
+DROP POLICY IF EXISTS "leads: select for admin/editor" ON public.leads;
 CREATE POLICY "leads: select for admin/editor"
   ON public.leads FOR SELECT
   TO authenticated
   USING (public.user_role() IN ('admin', 'editor'));
 
+DROP POLICY IF EXISTS "leads: insert for admin/editor" ON public.leads;
 CREATE POLICY "leads: insert for admin/editor"
   ON public.leads FOR INSERT
   TO authenticated
   WITH CHECK (public.user_role() IN ('admin', 'editor'));
 
+DROP POLICY IF EXISTS "leads: update for admin/editor" ON public.leads;
 CREATE POLICY "leads: update for admin/editor"
   ON public.leads FOR UPDATE
   TO authenticated
@@ -425,6 +454,7 @@ CREATE POLICY "leads: update for admin/editor"
   WITH CHECK (public.user_role() IN ('admin', 'editor'));
 
 -- Only admin can delete leads
+DROP POLICY IF EXISTS "leads: delete for admin" ON public.leads;
 CREATE POLICY "leads: delete for admin"
   ON public.leads FOR DELETE
   TO authenticated
