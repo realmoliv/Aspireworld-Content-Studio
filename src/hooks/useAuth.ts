@@ -43,14 +43,20 @@ export function useAuth() {
 
   async function fetchProfile(userId: string) {
     try {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from('profiles')
         .select('*')
         .eq('id', userId)
         .single();
-      setProfile(data);
-    } catch {
-      // Ignored
+      if (error) {
+        console.error('Error fetching user profile:', error);
+        setProfile(null);
+      } else {
+        setProfile(data);
+      }
+    } catch (err) {
+      console.error('Unexpected error fetching user profile:', err);
+      setProfile(null);
     } finally {
       setLoading(false);
     }
@@ -84,8 +90,13 @@ export function useAuth() {
     setProfile(null);
   }
 
-  const isActive = isSupabaseConfigured ? Boolean(profile?.is_active) : true;
-  const isPendingApproval = Boolean(user && profile && !profile.is_active);
+  // Treat missing is_active (undefined on pre-Phase-1 schemas) differently from an explicit false flag.
+  // Fail closed when profile fails to load (null) in Supabase mode so missing profiles never gain access.
+  const hasActivationFlag = typeof profile?.is_active === 'boolean';
+  const isActive = !isSupabaseConfigured
+    ? true
+    : Boolean(profile && (hasActivationFlag ? profile.is_active : true));
+  const isPendingApproval = Boolean(user && profile && profile.is_active === false);
   const isAdmin = isActive && profile?.role === 'admin';
   const isEditor = isActive && profile?.role === 'editor';
   const isReviewer = isActive && profile?.role === 'reviewer';
