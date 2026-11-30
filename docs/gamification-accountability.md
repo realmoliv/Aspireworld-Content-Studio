@@ -31,31 +31,31 @@
    - **Zero seeded / hardcoded penalty rows.** If no active policy exists, delay events are recorded with `0` points and no negative ledger deduction.
    - RLS: active members can `SELECT`; only active `admin` can write (`INSERT`/`UPDATE`/`DELETE`).
 3. **`public.item_delay_events` (Append-only):**
-   - Columns: `id`, `item_id`, `member_id`, `original_due_date`, `effective_due_date`, `event_type`, `detected_at`.
-   - Idempotency key: `CONSTRAINT uq_item_delay_event UNIQUE (item_id, original_due_date, event_type)`.
-   - Stores **no score amounts**. Protected by `trg_protect_delay_events` (`BEFORE UPDATE OR DELETE` raises exception) and `REVOKE ALL` / `GRANT SELECT TO authenticated`.
+   - Columns: `id`, `item_id`, `member_id`, `original_due_date`, `effective_due_date`, `event_type` (`'overdue_initial' | 'overdue_revised'`), `detected_at`.
+   - Idempotency keys: `CONSTRAINT uq_item_delay_event UNIQUE (item_id, effective_due_date)` (one delay event per missed deadline, supporting repeated `'overdue_revised'` misses) plus partial unique index `uq_item_delay_initial (item_id, original_due_date) WHERE event_type = 'overdue_initial'`.
+   - Stores **no score amounts**. Protected by `trg_protect_delay_events` (`BEFORE UPDATE OR DELETE` raises exception), `ON DELETE RESTRICT` FKs, and `REVOKE ALL` / `GRANT SELECT TO authenticated`.
    - RLS: visible to all active members who can see the parent item (including `reviewer`).
 4. **`public.item_delay_revisions` (Append-only history):**
    - Stores every mandatory explanation (`reason`, min 3 trimmed chars), `submitted_by`, `previous_due_date`, `revised_due_date` (`> original_due_date`), `original_due_date`, and `created_at`.
-   - Protected by `trg_protect_delay_revisions` and `SELECT`-only grant; RLS scoped to active members who can see the item.
+   - Protected by `trg_protect_delay_revisions`, `ON DELETE RESTRICT` FKs, and `SELECT`-only grant; RLS scoped to active members who can see the item.
 5. **`public.item_delay_excuses` (Append-only admin excuse log):**
    - `delay_event_id UNIQUE`, `excused_by`, `reason`, `reversal_ledger_id` -> `score_ledger(id)`.
-   - Marks a delay excused without editing `item_delay_events` or `score_ledger`.
+   - Marks a delay excused without editing `item_delay_events` or `score_ledger`, and reuses any prior manual reversal without deadlock.
 6. **`public.score_ledger` (Append-only auditable ledger):**
    - Columns: `id`, `event_id UNIQUE`, `member_id`, `item_id`, `delay_event_id`, `policy_id`, `entry_type` (`'penalty' | 'reversal' | 'adjustment' | 'reward'`), signed `point_delta`, `reason`, `actor_id`, `source_event_type`, `source_event_id`, `reversal_of_id`, `metadata`, `created_at`.
    - Indexes: `uq_score_ledger_reversal_of` (at most 1 reversal per entry) and `uq_score_ledger_delay_penalty` (at most 1 penalty per delay event).
-   - **No `INSERT`, `UPDATE`, or `DELETE` grants to `authenticated` or `anon`**, plus `trg_protect_score_ledger` (`BEFORE UPDATE OR DELETE` blocks mutation even for `service_role`).
+   - **No `INSERT`, `UPDATE`, or `DELETE` grants to `authenticated` or `anon`**, `TRUNCATE` revoked from `service_role`, `ON DELETE RESTRICT` FKs preserving audit history, plus `trg_protect_score_ledger` (`BEFORE UPDATE OR DELETE` blocks mutation even for `service_role`).
    - RLS: `"score_ledger: select own or admin"` restricts reads strictly to `public.is_member() AND (member_id = auth.uid() OR public.user_role() = 'admin')`.
 7. **Derived Views (`WITH (security_invoker = true)`):**
-   - `public.item_accountability_summary`: derives `is_overdue`, `is_completed`, `is_cancelled`, `delay_event_count`, `revision_count`, `is_excused`, `needs_delay_explanation`, `latest_delay_reason`, `latest_revised_due_date` using UTC server date `(now() AT TIME ZONE 'UTC')::date`. Exposes zero scores or lead data.
-   - `public.member_score_totals`: derives `total_score = COALESCE(SUM(point_delta), 0)` over `score_ledger`, scoped to `member_id = auth.uid() OR public.user_role() = 'admin'`.
+   - `public.item_accountability_summary`: derives `is_overdue`, `is_completed`, `is_cancelled`, `delay_event_count`, `revision_count`, `is_excused` (scoped to latest delay event), `needs_delay_explanation`, `latest_delay_reason`, `latest_revised_due_date` using UTC server date `(now() AT TIME ZONE 'UTC')::date`. Exposes zero scores or lead data.
+   - `public.member_score_totals`: derives `total_score = COALESCE(SUM(point_delta), 0)` over `score_ledger`, scoped to `member_id = auth.uid() OR public.user_role() = 'admin'` (preserving historical totals of deactivated members for `admin`).
 8. **Activity Scoping Extension:**
    - Extended `activity_events.entity_type` CHECK to include `'score'` and updated `"activity: select scoped"` so `'score'` events are visible **only** to admins or the matching `score_ledger.member_id`.
 9. **RPCs (`SECURITY DEFINER SET search_path = public, pg_temp`):**
-   - `public.record_overdue_events(p_as_of_date DATE DEFAULT NULL)`: idempotent overdue scan across open items past `(now() AT TIME ZONE 'UTC')::date`. Rejects non-null `p_as_of_date` from clients (`_is_trusted_backend_context()` required for custom date). Masks `points_applied` and `ledger_entry_id` as `NULL` in returned rows if caller is neither backend, `admin`, nor the item's `assignee_id`.
-   - `public.submit_item_delay_revision(p_item_id, p_reason, p_revised_due_date)`: restricted to assigned `editor` or `admin`; enforces non-empty reason, `revised_due_date > original_due_date`, `revised_due_date > current due_date`, and `>= UTC today`; appends to `item_delay_revisions`, updates `items.due_date` (`original_due_date` untouched), emits `'delay_reason_submitted'`, `'revised_deadline_submitted'`, `change_events`, and `notifications`.
-   - `public.excuse_item_delay(p_delay_event_id, p_reason)`: `admin` only; locks delay event `FOR UPDATE`, inserts `'reversal'` row into `score_ledger` (if penalty existed), then inserts append-only `item_delay_excuses` row and `'score_reversed'` / `'delay_excused'` events.
-   - `public.admin_reverse_score_entry(p_ledger_id, p_reason)` & `public.admin_adjust_score(p_member_id, p_point_delta, p_reason, p_item_id, p_idempotency_key)`: `admin` only, idempotent, append-only.
+   - `public.record_overdue_events(p_as_of_date DATE DEFAULT NULL)`: idempotent overdue scan (delegating per-item recording to private `_record_single_overdue_item()`) across open items past `(now() AT TIME ZONE 'UTC')::date`. Rejects non-null `p_as_of_date` from clients (`_is_trusted_backend_context()` required for custom date). Masks `points_applied` and `ledger_entry_id` as `NULL` in returned rows if caller is neither backend, `admin`, nor the item's `assignee_id`.
+   - `public.submit_item_delay_revision(p_item_id, p_reason, p_revised_due_date)`: restricted to assigned `editor` or `admin`; enforces non-empty reason, `revised_due_date > original_due_date`, `revised_due_date > current due_date`, and `>= UTC today`; invokes `_record_single_overdue_item()` if already past due (matching `record_overdue_events()` audit/notifications identically); appends to `item_delay_revisions`, updates `items.due_date` (`original_due_date` untouched), emits `'delay_reason_submitted'`, `'revised_deadline_submitted'`, `change_events`, and `notifications`.
+   - `public.excuse_item_delay(p_delay_event_id, p_reason)`: `admin` only; locks delay event `FOR UPDATE`, inserts `'reversal'` row into `score_ledger` (or links existing reversal if reversed manually first), then inserts append-only `item_delay_excuses` row and `'score_reversed'` / `'delay_excused'` events.
+   - `public.admin_reverse_score_entry(p_ledger_id, p_reason)` & `public.admin_adjust_score(p_member_id, p_point_delta, p_reason, p_item_id, p_idempotency_key)`: `admin` only, `'manual:'`-namespaced idempotency key with payload verification, append-only.
 
 ---
 
@@ -71,7 +71,7 @@ Existing rows in `public.items` intentionally have `due_date = NULL` and `origin
 
 | Suite / Command | Result | Coverage & Environment Notes |
 |---|---:|---|
-| `node tests/db/run-g1a-suite.mjs` | **Exit `0`** | Isolated Lakebase Postgres 17 (`flat-cake-35923823`, torn down cleanly). Covers Tests 1–14, zero-policy `0`-pt overdue, **10 real parallel connections** for `record_overdue_events()` (`1` event / `1` penalty) & **10 real parallel connections** for `excuse_item_delay()` (`1` excuse / `1` reversal), RPC score masking, inactive/`anon`/reviewer isolation, append-only triggers/grants, Phase 1 `security-suite.sql`, and full 9-category SHA-256 rollback parity (`20261130000000_g1_accountability_rollback.sql`). **NOT Supabase-verified.** |
+| `node tests/db/run-g1a-suite.mjs` | **Exit `0`** | Isolated Lakebase Postgres 17 (`shiny-sound-19539059`, torn down cleanly). Covers Tests 1–14, zero-policy `0`-pt overdue, **10 real parallel connections** for `record_overdue_events()` (`1` event / `1` penalty) & **10 real parallel connections** for `excuse_item_delay()` (`1` excuse / `1` reversal), `'Cancelled'` status-flip bypass rejection, repeated `'overdue_revised'` tracking, `reverse->excuse` non-deadlock, `ON DELETE RESTRICT` + `TRUNCATE` revoke, inactive/deactivated handling, RPC score masking, Phase 1 `security-suite.sql`, and populated-DB rollback cleanup + 9-category SHA-256 parity (`20261130000000_g1_accountability_rollback.sql`). **NOT Supabase-verified.** |
 | `node tests/db/run-db-suite.mjs` | **Exit `0`** | Isolated Lakebase Postgres 17 (`patient-smoke-60486348`). All Phase 1 fail-closed guards, allowlist ACLs, Checkpoints A/B, Realtime matrix, and 8/8 mutations passed. **NOT Supabase-verified.** |
 | `npm run build` | **Exit `0`** | `tsc --noEmit && vite build` (`86` modules). |
 | `node scratch/test-lead-status-transitions.mjs` | **Exit `0`** | Existing lead transition suite (`4/4` tests). |
