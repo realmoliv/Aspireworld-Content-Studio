@@ -119,6 +119,7 @@ export type LeadActivity = {
 export type Lead = {
   id: string;
   date: string;
+  createdAt?: string;
   source: string;
   name: string;
   contact: string;

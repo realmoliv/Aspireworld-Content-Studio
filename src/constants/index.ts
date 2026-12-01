@@ -361,6 +361,7 @@ export const dateChangeReasons = [
   'We rescheduled',
   'No response',
   'Client requested more time',
+  'Custom reason',
 ] as const;
 
 export const leadStatusConfig: Record<

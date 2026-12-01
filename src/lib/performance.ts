@@ -61,6 +61,30 @@ export interface ScoreTotalLikeRow {
   last_scored_at: string | null;
 }
 
+export interface LeadActivityLike {
+  author?: string;
+  action?: string;
+  type?: string;
+}
+
+export interface LeadScoreLikeRow {
+  id: string;
+  owner_id: string | null;
+  status: string;
+  follow_up?: string | null;
+  lead_date?: string | null;
+  created_at?: string | null;
+  activity_log?: LeadActivityLike[] | null;
+}
+
+export interface CalendarItemLikeRow {
+  id: string;
+  created_by: string;
+  assignee_id?: string | null;
+  status: string;
+  post_date?: string | null;
+}
+
 export interface LedgerEntryLikeRow {
   id: string;
   event_id: string;
@@ -88,6 +112,14 @@ export interface MemberScorecard {
   overdueCount: number | null;
   cancelledCount: number;
   onTimeRatePct: number | null;
+  deliveryScore: number | null;
+  leadScore: number | null;
+  leadsAddedCount: number;
+  leadsManagedCount: number;
+  leadsOverdueCount: number;
+  strategistScore: number | null;
+  calendarItemsCreated: number;
+  calendarItemsReady: number;
   totalScore: number | null;
   scoreVisibility: 'visible' | 'private' | 'hidden';
   lastScoredAt: string | null;
@@ -331,6 +363,155 @@ export function createRequestSequencer() {
   };
 }
 
+const TERMINAL_INACTIVE_LEAD_STATUSES = new Set(['Cancelled', 'Lost', 'Wrong data']);
+
+function doesAuthorMatchMember(
+  author: string | undefined,
+  member: { id: string; full_name?: string }
+): boolean {
+  const raw = (author || '').trim().toLowerCase();
+  if (!raw) return false;
+  if (raw === member.id.toLowerCase()) return true;
+  const full = (member.full_name || '').trim().toLowerCase();
+  if (!full) return false;
+  if (raw === full) return true;
+  const authorFirst = raw.split(/\s+/)[0];
+  const memberFirst = full.split(/\s+/)[0];
+  return Boolean(authorFirst && memberFirst && authorFirst === memberFirst);
+}
+
+/**
+ * Compute Lead Management score for a member based on who entered, assigned, or updated leads
+ * (via `activity_log` author) rather than passively awarding points to the assigned owner.
+ */
+export function computeLeadManagementScore(
+  memberOrId: string | { id: string; full_name?: string },
+  leads: LeadScoreLikeRow[],
+  todayKolkata: string = getKolkataDateString()
+): {
+  leadScore: number;
+  leadsAddedCount: number;
+  leadsManagedCount: number;
+  leadsOverdueCount: number;
+} {
+  const member = typeof memberOrId === 'string' ? { id: memberOrId, full_name: '' } : memberOrId;
+  let leadsAddedCount = 0;
+  let leadsManagedCount = 0;
+  let leadsClosedCount = 0;
+  let leadsOverdueCount = 0;
+
+  for (const lead of leads) {
+    const log = Array.isArray(lead.activity_log) ? lead.activity_log : [];
+    const createdEntry = log.find(
+      (e) => typeof e.action === 'string' && e.action.startsWith('Lead created')
+    );
+
+    const isCreator = createdEntry
+      ? doesAuthorMatchMember(createdEntry.author, member)
+      : lead.owner_id === member.id;
+
+    if (isCreator) {
+      leadsAddedCount += 1;
+    }
+
+    const assignedAtCreationByMember = Boolean(
+      createdEntry &&
+        typeof createdEntry.action === 'string' &&
+        createdEntry.action.includes('assigned to') &&
+        doesAuthorMatchMember(createdEntry.author, member)
+    );
+
+    const hasUpdateByMember = log.some((e) => {
+      if (typeof e.action === 'string' && e.action.startsWith('Lead created')) return false;
+      return doesAuthorMatchMember(e.author, member);
+    });
+
+    const isLegacyManagedByOwner =
+      log.length === 0 &&
+      lead.owner_id === member.id &&
+      (Boolean(lead.follow_up?.trim()) ||
+        lead.status === 'Qualified' ||
+        lead.status === 'Call booked' ||
+        lead.status === 'Closed');
+
+    const didManageOrAssign = assignedAtCreationByMember || hasUpdateByMember || isLegacyManagedByOwner;
+    if (didManageOrAssign) {
+      leadsManagedCount += 1;
+    }
+
+    if (lead.status === 'Closed') {
+      const closedEntry = log.find(
+        (e) => typeof e.action === 'string' && e.action.includes('to Closed')
+      );
+      const isCloser = closedEntry
+        ? doesAuthorMatchMember(closedEntry.author, member)
+        : lead.owner_id === member.id;
+      if (isCloser) {
+        leadsClosedCount += 1;
+      }
+      continue;
+    }
+
+    if (TERMINAL_INACTIVE_LEAD_STATUSES.has(lead.status)) {
+      continue;
+    }
+
+    const followUp = lead.follow_up ? lead.follow_up.trim() : '';
+    const responsibleForOverdue = lead.owner_id ? lead.owner_id === member.id : isCreator;
+    if (responsibleForOverdue && followUp && followUp < todayKolkata) {
+      leadsOverdueCount += 1;
+    }
+  }
+
+  const leadScore =
+    leadsAddedCount * 5 +
+    leadsManagedCount * 5 +
+    leadsClosedCount * 15 -
+    leadsOverdueCount * 5;
+
+  return {
+    leadScore,
+    leadsAddedCount,
+    leadsManagedCount,
+    leadsOverdueCount,
+  };
+}
+
+/** Compute Strategist Content Calendar score (applies only to admin/Strategist role). */
+export function computeStrategistCalendarScore(
+  memberId: string,
+  role: string,
+  calendarItems: CalendarItemLikeRow[]
+): {
+  strategistScore: number | null;
+  calendarItemsCreated: number;
+  calendarItemsReady: number;
+} {
+  if (role !== 'admin') {
+    return {
+      strategistScore: null,
+      calendarItemsCreated: 0,
+      calendarItemsReady: 0,
+    };
+  }
+
+  let calendarItemsCreated = 0;
+  let calendarItemsReady = 0;
+  for (const item of calendarItems) {
+    if (item.created_by !== memberId) continue;
+    calendarItemsCreated += 1;
+    if (COMPLETED_STATUSES.has(item.status)) {
+      calendarItemsReady += 1;
+    }
+  }
+
+  return {
+    strategistScore: calendarItemsCreated * 5 + calendarItemsReady * 3,
+    calendarItemsCreated,
+    calendarItemsReady,
+  };
+}
+
 /**
  * Compute per-member scorecards in stable alphabetical order (never ranked/sorted by score).
  * Enforces role-based score privacy ("Private" = null for teammates when viewer is editor,
@@ -341,9 +522,21 @@ export function computeMemberScorecards(
   summaries: SummaryLikeRow[],
   scoreTotals: ScoreTotalLikeRow[],
   viewerAuth: PerformanceViewerAuth,
-  options: { accountabilityAvailable?: boolean; todayUtc?: string } = {}
+  options: {
+    accountabilityAvailable?: boolean;
+    todayUtc?: string;
+    todayKolkata?: string;
+    leads?: LeadScoreLikeRow[];
+    calendarItems?: CalendarItemLikeRow[];
+  } = {}
 ): MemberScorecard[] {
-  const { accountabilityAvailable = true, todayUtc } = options;
+  const {
+    accountabilityAvailable = true,
+    todayUtc,
+    todayKolkata = getKolkataDateString(),
+    leads = [],
+    calendarItems = [],
+  } = options;
   const scoreMap = new Map(scoreTotals.map((s) => [s.member_id, s]));
 
   const sortedMembers = [...members].sort((a, b) =>
@@ -390,10 +583,16 @@ export function computeMemberScorecards(
     }
 
     const totalRow = scoreMap.get(m.id);
-    const totalScore =
-      accountabilityAvailable && scoreVisibility === 'visible'
-        ? (totalRow?.total_score ?? 0)
-        : null;
+    const leadStats = computeLeadManagementScore(m, leads, todayKolkata);
+    const strategistStats = computeStrategistCalendarScore(m.id, m.role, calendarItems);
+
+    const canRevealScore = accountabilityAvailable && scoreVisibility === 'visible';
+    const deliveryScore = canRevealScore ? (totalRow?.total_score ?? 0) : null;
+    const leadScore = canRevealScore ? leadStats.leadScore : null;
+    const strategistScore = canRevealScore ? strategistStats.strategistScore : null;
+    const totalScore = canRevealScore
+      ? (deliveryScore ?? 0) + (leadScore ?? 0) + (strategistScore ?? 0)
+      : null;
 
     return {
       memberId: m.id,
@@ -411,11 +610,17 @@ export function computeMemberScorecards(
       onTimeRatePct: accountabilityAvailable
         ? computeOnTimeRatePct(deadlineOnTimeCount, lateCount, overdueCount)
         : null,
+      deliveryScore,
+      leadScore,
+      leadsAddedCount: canRevealScore ? leadStats.leadsAddedCount : 0,
+      leadsManagedCount: canRevealScore ? leadStats.leadsManagedCount : 0,
+      leadsOverdueCount: canRevealScore ? leadStats.leadsOverdueCount : 0,
+      strategistScore,
+      calendarItemsCreated: canRevealScore ? strategistStats.calendarItemsCreated : 0,
+      calendarItemsReady: canRevealScore ? strategistStats.calendarItemsReady : 0,
       totalScore,
       scoreVisibility,
-      lastScoredAt: accountabilityAvailable && scoreVisibility === 'visible'
-        ? (totalRow?.last_scored_at ?? null)
-        : null,
+      lastScoredAt: canRevealScore ? (totalRow?.last_scored_at ?? null) : null,
     };
   });
 }

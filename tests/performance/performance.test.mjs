@@ -13,6 +13,8 @@ import {
   toKolkataDate,
   createRequestSequencer,
   computeMemberScorecards,
+  computeLeadManagementScore,
+  computeStrategistCalendarScore,
   computeTeamOverview,
   buildHistoricalPerformance,
 } from '../../src/lib/performance.ts';
@@ -259,4 +261,96 @@ test('usePerformanceData clears stale data on error and enforces role query supp
   assert.match(hookSrc, /paginationSequencerRef/);
   assert.match(hookSrc, /!viewerAuth\.isReviewer && \(viewerAuth\.isAdmin \|\| \(viewerAuth\.isEditor && Boolean\(viewerAuth\.userId\)\)\)/);
   assert.match(hookSrc, /viewerAuth\.isEditor && viewerAuth\.userId \? q\.eq\('member_id', viewerAuth\.userId\) : q/);
+  assert.match(hookSrc, /select\('id, owner_id, status, follow_up, lead_date, created_at, activity_log'\)/);
+});
+
+test('role-aware scorecards credit lead creator/assigner/updater rather than passive assignee', () => {
+  const leads = [
+    // Akshay entered & assigned to Sanchit; Sanchit has NOT updated it -> Akshay gets +5 (entered) +5 (assigned) = +10, Sanchit gets 0
+    {
+      id: 'l1',
+      owner_id: 'u-sanchit',
+      status: 'New',
+      follow_up: '2026-12-08',
+      activity_log: [{ author: 'Akshay Kumar', action: 'Lead created and assigned to Sanchit', type: 'note' }],
+    },
+    // Akshay entered & closed -> +5 (entered) +5 (updated) +15 (closed) = +25
+    {
+      id: 'l2',
+      owner_id: 'u-akshay',
+      status: 'Closed',
+      follow_up: '2026-11-25',
+      activity_log: [
+        { author: 'Akshay Kumar', action: 'Lead created', type: 'note' },
+        { author: 'Akshay Kumar', action: 'Akshay Kumar changed lead status from Qualified to Closed.', type: 'status' },
+      ],
+    },
+    // Entered by Akshay, assigned to Avani, overdue follow-up -> Akshay +10, Avani -5 overdue
+    {
+      id: 'l3',
+      owner_id: 'u-avani',
+      status: 'New',
+      follow_up: '2026-11-20',
+      activity_log: [{ author: 'Akshay Kumar', action: 'Lead created and assigned to Avani', type: 'note' }],
+    },
+  ];
+  const calendarItems = [
+    { id: 'c1', created_by: 'u-akshay', status: 'Approved' }, // +5 +3 = +8
+    { id: 'c2', created_by: 'u-akshay', status: 'Briefed' }, // +5
+    { id: 'c3', created_by: 'u-avani', status: 'Posted' }, // editor does not get Strategist bonus
+  ];
+
+  const akshayLeads = computeLeadManagementScore(
+    { id: 'u-akshay', full_name: 'Akshay Kumar' },
+    leads,
+    '2026-12-01'
+  );
+  assert.equal(akshayLeads.leadScore, 45); // l1 (+10) + l2 (+25) + l3 (+10)
+  assert.equal(akshayLeads.leadsAddedCount, 3);
+  assert.equal(akshayLeads.leadsManagedCount, 3);
+
+  // Sanchit did not enter or update l1, so Sanchit gets 0 despite being owner_id
+  const sanchitLeads = computeLeadManagementScore(
+    { id: 'u-sanchit', full_name: 'Sanchit Razdan' },
+    leads,
+    '2026-12-01'
+  );
+  assert.equal(sanchitLeads.leadScore, 0);
+
+  const akshayCal = computeStrategistCalendarScore('u-akshay', 'admin', calendarItems);
+  assert.equal(akshayCal.strategistScore, 13);
+  assert.equal(akshayCal.calendarItemsCreated, 2);
+  assert.equal(computeStrategistCalendarScore('u-avani', 'editor', calendarItems).strategistScore, null);
+
+  const scoreTotals = [
+    { member_id: 'u-akshay', total_score: 0, ledger_entry_count: 0, last_scored_at: null },
+    { member_id: 'u-avani', total_score: 15, ledger_entry_count: 1, last_scored_at: null },
+    { member_id: 'u-sanchit', total_score: -5, ledger_entry_count: 1, last_scored_at: null },
+  ];
+
+  const adminCards = computeMemberScorecards(members, [], scoreTotals, {
+    isDemoMode: false, isAdmin: true, isEditor: false, isReviewer: false, userId: 'u-akshay',
+  }, { todayUtc: '2026-12-01', todayKolkata: '2026-12-01', leads, calendarItems });
+
+  assert.equal(adminCards[0].fullName, 'Akshay Kumar');
+  assert.equal(adminCards[0].deliveryScore, 0);
+  assert.equal(adminCards[0].leadScore, 45);
+  assert.equal(adminCards[0].strategistScore, 13);
+  assert.equal(adminCards[0].totalScore, 58);
+
+  assert.equal(adminCards[1].fullName, 'Avani Chauhan');
+  assert.equal(adminCards[1].deliveryScore, 15);
+  assert.equal(adminCards[1].leadScore, -5); // overdue on l3
+  assert.equal(adminCards[1].strategistScore, null);
+  assert.equal(adminCards[1].totalScore, 10);
+
+  // Editor sees only own breakdown; teammates remain private (null)
+  const editorCards = computeMemberScorecards(members, [], scoreTotals, {
+    isDemoMode: false, isAdmin: false, isEditor: true, isReviewer: false, userId: 'u-avani',
+  }, { todayUtc: '2026-12-01', todayKolkata: '2026-12-01', leads, calendarItems });
+  assert.equal(editorCards[0].scoreVisibility, 'private');
+  assert.equal(editorCards[0].leadScore, null);
+  assert.equal(editorCards[0].strategistScore, null);
+  assert.equal(editorCards[0].totalScore, null);
+  assert.equal(editorCards[1].totalScore, 10);
 });

@@ -48,8 +48,18 @@ export function PerformanceView({ data, viewerAuth, onOpenItem }: PerformanceVie
     () =>
       computeMemberScorecards(data.members, filteredSummaries, data.scoreTotals, viewerAuth, {
         accountabilityAvailable: data.accountabilityAvailable,
+        leads: data.leads,
+        calendarItems: data.calendarItems,
       }),
-    [data.members, filteredSummaries, data.scoreTotals, viewerAuth, data.accountabilityAvailable]
+    [
+      data.members,
+      filteredSummaries,
+      data.scoreTotals,
+      viewerAuth,
+      data.accountabilityAvailable,
+      data.leads,
+      data.calendarItems,
+    ]
   );
 
   const overview = useMemo(
@@ -300,6 +310,22 @@ export function PerformanceView({ data, viewerAuth, onOpenItem }: PerformanceVie
                       />
                     </div>
                   </div>
+
+                  {data.accountabilityAvailable && card.scoreVisibility === 'visible' && (
+                    <div className="perf-score-breakdown">
+                      <span>
+                        DELIVERY: <strong>{card.deliveryScore ?? 0}</strong>
+                      </span>
+                      <span>
+                        LEADS: <strong>{card.leadScore ?? 0}</strong> ({card.leadsManagedCount}/{card.leadsAddedCount})
+                      </span>
+                      {card.strategistScore !== null && (
+                        <span>
+                          CALENDAR: <strong>+{card.strategistScore}</strong> ({card.calendarItemsCreated})
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </button>
               );
             })}
