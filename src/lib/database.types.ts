@@ -361,9 +361,81 @@ export interface Database {
           },
         ];
       };
+      score_ledger: {
+        Row: {
+          id: string;
+          event_id: string;
+          member_id: string;
+          item_id: string | null;
+          delay_event_id: string | null;
+          policy_id: string | null;
+          entry_type: 'penalty' | 'reversal' | 'adjustment' | 'reward';
+          point_delta: number;
+          reason: string;
+          actor_id: string | null;
+          source_event_type: string;
+          source_event_id: string | null;
+          reversal_of_id: string | null;
+          metadata: Json;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          event_id: string;
+          member_id: string;
+          item_id?: string | null;
+          delay_event_id?: string | null;
+          policy_id?: string | null;
+          entry_type: 'penalty' | 'reversal' | 'adjustment' | 'reward';
+          point_delta: number;
+          reason: string;
+          actor_id?: string | null;
+          source_event_type: string;
+          source_event_id?: string | null;
+          reversal_of_id?: string | null;
+          metadata?: Json;
+          created_at?: string;
+        };
+        Update: never;
+        Relationships: [];
+      };
     };
     Views: {
-      [_ in never]: never;
+      item_accountability_summary: {
+        Row: {
+          item_id: string;
+          title: string;
+          status: string;
+          assignee_id: string | null;
+          due_date: string | null;
+          original_due_date: string | null;
+          completed_at: string | null;
+          cancelled_at: string | null;
+          is_completed: boolean;
+          is_cancelled: boolean;
+          is_overdue: boolean;
+          delay_event_count: number;
+          revision_count: number;
+          is_excused: boolean;
+          needs_delay_explanation: boolean;
+          latest_detected_at: string | null;
+          latest_delay_reason: string | null;
+          latest_revised_due_date: string | null;
+        };
+        Relationships: [];
+      };
+      member_score_totals: {
+        Row: {
+          member_id: string;
+          full_name: string;
+          role: 'admin' | 'editor' | 'reviewer';
+          is_active: boolean;
+          total_score: number;
+          ledger_entry_count: number;
+          last_scored_at: string | null;
+        };
+        Relationships: [];
+      };
     };
     Functions: {
       [_ in never]: never;

@@ -1,4 +1,4 @@
-export type Screen = 'calendar' | 'board' | 'references' | 'templates' | 'planner' | 'leads';
+export type Screen = 'calendar' | 'board' | 'references' | 'templates' | 'planner' | 'leads' | 'performance';
 
 export type Status =
   | 'Idea'
