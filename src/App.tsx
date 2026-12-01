@@ -11,7 +11,9 @@ import { ReferenceView } from '@/views/ReferenceView';
 import { TemplatesView } from '@/views/TemplatesView';
 import { PlannerView } from '@/views/PlannerView';
 import { LeadsView } from '@/views/LeadsView';
+import { PerformanceView } from '@/views/PerformanceView';
 import { DetailDrawer } from '@/views/DetailDrawer';
+import { usePerformanceData } from '@/hooks/usePerformanceData';
 import { makeItem, pillars, getUserDesignation, getTeamMemberAvatar } from '@/constants';
 import type { Item, Lead, Pillar, ContentType, FilterState, ReferenceItem } from '@/types';
 
@@ -50,6 +52,18 @@ function ContentStudioApp() {
     canComment,
     canDelete,
   });
+
+  const performanceViewerAuth = useMemo(
+    () => ({
+      isDemoMode,
+      isAdmin,
+      isEditor: role === 'editor',
+      isReviewer: role === 'reviewer',
+      userId: user?.id ?? null,
+    }),
+    [isDemoMode, isAdmin, role, user?.id],
+  );
+  const performanceData = usePerformanceData(performanceViewerAuth, studio.teamMembers, canAccessStudio);
 
   const [localItems, setLocalItems] = useState<Item[]>(() => {
     if (isSupabaseConfigured) return [];
@@ -698,6 +712,20 @@ function ContentStudioApp() {
                     setToast('Lead removed.');
                   }
                 }}
+              />
+            ) : (
+              <Navigate to="/calendar" replace />
+            )
+          }
+        />
+        <Route
+          path="/performance"
+          element={
+            canAccessRoute({ canAccessStudio, canAccessLeads }, '/performance') ? (
+              <PerformanceView
+                data={performanceData}
+                viewerAuth={performanceViewerAuth}
+                onOpenItem={handleOpenItem}
               />
             ) : (
               <Navigate to="/calendar" replace />

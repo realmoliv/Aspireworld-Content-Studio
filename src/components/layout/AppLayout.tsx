@@ -42,6 +42,7 @@ export function AppLayout({
     ['/templates', 'Templates'],
     ['/planner', 'Monthly planner'],
     ['/leads', 'Lead tracker'],
+    ['/performance', 'Performance'],
   ] as const;
 
   const nav = canAccessLeads
