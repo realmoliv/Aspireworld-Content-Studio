@@ -7,6 +7,8 @@ import {
   computeMemberScorecards,
   computeTeamOverview,
   isDateInPeriod,
+  isSummaryInPeriod,
+  toKolkataDate,
   type PerformancePeriod,
   type PerformanceViewerAuth,
 } from '@/lib/performance';
@@ -30,12 +32,7 @@ export function PerformanceView({ data, viewerAuth, onOpenItem }: PerformanceVie
 
   const filteredSummaries = useMemo(() => {
     if (period === 'all') return data.summaries;
-    return data.summaries.filter((row) =>
-      isDateInPeriod(
-        row.completed_at || row.latest_detected_at || row.original_due_date || row.due_date || row.post_date,
-        period
-      )
-    );
+    return data.summaries.filter((row) => isSummaryInPeriod(row, period));
   }, [data.summaries, period]);
 
   const filteredLedger = useMemo(() => {
@@ -437,7 +434,7 @@ export function PerformanceView({ data, viewerAuth, onOpenItem }: PerformanceVie
                       const itemTitle = entry.item_id ? itemTitleById.get(entry.item_id) : null;
                       return (
                         <tr key={entry.id}>
-                          <td>{entry.created_at.slice(0, 10)}</td>
+                          <td>{toKolkataDate(entry.created_at) || entry.created_at.slice(0, 10)}</td>
                           <td>{memberNameById.get(entry.member_id) || entry.member_id.slice(0, 8)}</td>
                           <td>{entry.entry_type.toUpperCase()}</td>
                           <td className={entry.point_delta < 0 ? 'perf-danger' : ''}>

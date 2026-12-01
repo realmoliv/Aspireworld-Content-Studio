@@ -156,26 +156,38 @@ export function usePerformanceData(
   const [ledgerEntries, setLedgerEntries] = useState<LedgerEntryLikeRow[]>([]);
 
   const mountedRef = useRef(true);
-  const sequencerRef = useRef(createRequestSequencer());
+  const refreshSequencerRef = useRef(createRequestSequencer());
+  const paginationSequencerRef = useRef(createRequestSequencer());
   const ledgerOffsetRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      sequencerRef.current.invalidate();
+      refreshSequencerRef.current.invalidate();
+      paginationSequencerRef.current.invalidate();
     };
+  }, []);
+
+  const clearLoadedData = useCallback(() => {
+    setSummaries([]);
+    setScoreTotals([]);
+    setLedgerEntries([]);
+    setAccountabilityAvailable(false);
+    setHasMoreLedger(false);
+    ledgerOffsetRef.current = 0;
   }, []);
 
   const refresh = useCallback(async () => {
     if (!enabled) return;
 
-    const seqId = sequencerRef.current.next();
+    const seqId = refreshSequencerRef.current.next();
+    paginationSequencerRef.current.invalidate();
     setIsFetching(true);
     setErrorMessage(null);
 
     if (!isSupabaseConfigured) {
-      if (!mountedRef.current || !sequencerRef.current.isLatest(seqId)) return;
+      if (!mountedRef.current || !refreshSequencerRef.current.isLatest(seqId)) return;
       setMembers(
         fallbackMembers.map((m) => ({
           id: m.id,
@@ -232,7 +244,7 @@ export function usePerformanceData(
         ledgerPromise,
       ]);
 
-      if (!mountedRef.current || !sequencerRef.current.isLatest(seqId)) return;
+      if (!mountedRef.current || !refreshSequencerRef.current.isLatest(seqId)) return;
 
       const mappedMembers: MemberLikeRow[] = fallbackMembers.map((m) => ({
         id: m.id,
@@ -250,13 +262,13 @@ export function usePerformanceData(
           const itemsRes = await supabase
             .from('items')
             .select('id, title, status, assignee_id, post_date');
-          if (!mountedRef.current || !sequencerRef.current.isLatest(seqId)) return;
+          if (!mountedRef.current || !refreshSequencerRef.current.isLatest(seqId)) return;
 
           if (itemsRes.error) {
             const itemsErrKind = classifyFetchError(itemsRes.error);
+            clearLoadedData();
             setStatus(itemsErrKind === 'network' ? 'network_error' : itemsErrKind);
             setErrorMessage(itemsRes.error.message || 'Unable to load work items.');
-            setAccountabilityAvailable(false);
             setIsFetching(false);
             return;
           }
@@ -279,6 +291,7 @@ export function usePerformanceData(
           return;
         }
 
+        clearLoadedData();
         setStatus(errKind === 'network' ? 'network_error' : errKind);
         setErrorMessage(summaryRes.error.message || 'Unable to load accountability summary.');
         setIsFetching(false);
@@ -299,6 +312,7 @@ export function usePerformanceData(
           setIsFetching(false);
           return;
         }
+        clearLoadedData();
         setStatus(errKind === 'network' ? 'network_error' : errKind);
         setErrorMessage(err?.message || 'Unable to load score ledger.');
         setIsFetching(false);
@@ -319,16 +333,18 @@ export function usePerformanceData(
       setHasMoreLedger(hasMore);
       setStatus(rawSummaries.length === 0 && pageRows.length === 0 ? 'empty' : 'ok');
     } catch (err: any) {
-      if (!mountedRef.current || !sequencerRef.current.isLatest(seqId)) return;
+      if (!mountedRef.current || !refreshSequencerRef.current.isLatest(seqId)) return;
       const errKind = classifyFetchError(err);
+      clearLoadedData();
       setStatus(errKind === 'network' ? 'network_error' : errKind);
       setErrorMessage(err?.message || 'Unexpected error loading performance data.');
     } finally {
-      if (mountedRef.current && sequencerRef.current.isLatest(seqId)) {
+      if (mountedRef.current && refreshSequencerRef.current.isLatest(seqId)) {
         setIsFetching(false);
       }
     }
   }, [
+    clearLoadedData,
     enabled,
     fallbackMembers,
     viewerAuth.isAdmin,
@@ -341,7 +357,7 @@ export function usePerformanceData(
     if (!enabled || !isSupabaseConfigured || isLoadingMore || !hasMoreLedger) return;
     if (viewerAuth.isReviewer || (!viewerAuth.isAdmin && !viewerAuth.isEditor)) return;
 
-    const seqId = sequencerRef.current.next();
+    const seqId = paginationSequencerRef.current.next();
     setIsLoadingMore(true);
     try {
       const offset = ledgerOffsetRef.current;
@@ -356,7 +372,7 @@ export function usePerformanceData(
       }
 
       const { data, error } = await query;
-      if (!mountedRef.current || !sequencerRef.current.isLatest(seqId)) return;
+      if (!mountedRef.current || !paginationSequencerRef.current.isLatest(seqId)) return;
 
       if (error) {
         setErrorMessage(error.message || 'Failed to load more ledger entries.');
@@ -370,7 +386,7 @@ export function usePerformanceData(
       setLedgerEntries((prev) => [...prev, ...pageRows]);
       setHasMoreLedger(more);
     } finally {
-      if (mountedRef.current && sequencerRef.current.isLatest(seqId)) {
+      if (mountedRef.current && paginationSequencerRef.current.isLatest(seqId)) {
         setIsLoadingMore(false);
       }
     }
@@ -386,7 +402,8 @@ export function usePerformanceData(
 
   useEffect(() => {
     if (!enabled) {
-      sequencerRef.current.invalidate();
+      refreshSequencerRef.current.invalidate();
+      paginationSequencerRef.current.invalidate();
       setStatus('loading');
       return;
     }

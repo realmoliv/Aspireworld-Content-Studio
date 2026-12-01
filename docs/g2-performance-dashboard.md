@@ -26,18 +26,19 @@
 
 ## Formulas & Deadline Semantics
 - **Work state classification (`classifyItemWorkState` in `src/lib/performance.ts`):**
-  - `cancelled`: `cancelled_at !== null` (excluded from active workload and on-time denominator)
-  - `completed_ontime`: `completed_at !== null` AND UTC date of `completed_at <= original_due_date` AND `delay_event_count === 0`
-  - `completed_late`: `completed_at !== null` AND (`UTC date of completed_at > original_due_date` OR `delay_event_count > 0`)
-  - `pending_overdue`: active (`completed_at === null && cancelled_at === null`) AND `is_overdue === true` (G1a view uses `(now() AT TIME ZONE 'UTC')::date > due_date`)
-  - `pending_ontrack`: active AND `is_overdue === false`
+  - `cancelled`: `is_cancelled === true || status === 'Cancelled'` (excluded from active workload and on-time denominator)
+  - `completed_ontime`: completed (`is_completed === true || status IN ('Approved', 'Scheduled', 'Posted')`) AND UTC date of `completed_at <= original_due_date` AND `delay_event_count === 0` (no-deadline completed items count toward `completed` work and are excluded from the on-time denominator)
+  - `completed_late`: completed AND (`UTC date of completed_at > original_due_date` OR `delay_event_count > 0`)
+  - `overdue`: active (`!cancelled && !completed`) AND (`is_overdue === true` or `todayUtc > due_date`; G1a view uses `(now() AT TIME ZONE 'UTC')::date > due_date`)
+  - `pending`: active AND not overdue
 - **On-time delivery rate (`computeOnTimeRatePct`):**
-  - Formula: `round((completed_ontime / (completed_ontime + completed_late)) * 100)`
+  - Formula: `round((completed_ontime / (completed_ontime + completed_late + overdue)) * 100)`
   - When denominator is `0`, returns `null` and renders as `"—"`.
-- **Period bucketing:**
-  - `This month`, `Last month`, and `All time` bounds computed in `Asia/Kolkata` (`getKolkataDateString`, `getPeriodBoundsKolkata`, `isDateInPeriod`).
+- **Period bucketing & undated open items:**
+  - `This month`, `Last 30 days`, and `All time` bounds computed in `Asia/Kolkata` (`getKolkataDateString`, `getPeriodBoundsKolkata`, `isDateInPeriod`).
+  - Undated open items (`!cancelled && !completed` with no deadline/post/completed/detected date) are included across `This month` / `Last 30 days` via `isSummaryInPeriod` so they never silently drop from pending counts without inventing a date.
 - **Historical performance (`buildHistoricalPerformance`):**
-  - Aggregates monthly `score_ledger` entries (`penalty` + `reversal` net cleanly to `0`, plus `adjustment`/`reward`) and completed item counts.
+  - Aggregates monthly `score_ledger` entries (`penalty` + `reversal` net cleanly to `0`, plus `adjustment`/`reward`) and completed/late/overdue item counts.
 
 ## Role & Privacy Enforcement
 - **Admin / Demo mode (`!isSupabaseConfigured`):** Views team net score, all member scores, all ledger rows, and `"DEMO DATA"` badge only in demo mode.
@@ -47,8 +48,8 @@
 
 ## Database Objects Required & Missing Production Dependencies
 - **Views:** `public.item_accountability_summary`, `public.member_score_totals`
-- **Tables:** `public.score_ledger`, `public.content_items`, `public.profiles`
-- **Production status:** `20261130000000_g1_accountability.sql` has not yet been applied to production, so `item_accountability_summary` and `member_score_totals` are not present there. When missing (`schema_missing`), `usePerformanceData` falls back to `content_items` and enters `partial` state (`"Partial — accountability data unavailable"`), showing plain status counts and `"Unavailable"` for overdue/on-time rate/scores.
+- **Tables:** `public.score_ledger`, `public.items`, `public.profiles`
+- **Production status:** `20261130000000_g1_accountability.sql` has not yet been applied to production, so `item_accountability_summary` and `member_score_totals` are not present there. When missing (`schema_missing`), `usePerformanceData` falls back to `public.items` and enters `partial` state (`"Partial — accountability data unavailable"`), showing plain status counts and `"Unavailable"` for overdue/on-time rate/scores.
 
 ## Verification Results
 - `node --test tests/performance/performance.test.mjs` — **7/7 passed**, `EXIT_CODE=0`

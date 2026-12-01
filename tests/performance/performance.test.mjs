@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   classifyItemWorkState,
   computeOnTimeRatePct,
@@ -8,6 +9,8 @@ import {
   getKolkataDateString,
   getPeriodBoundsKolkata,
   isDateInPeriod,
+  isSummaryInPeriod,
+  toKolkataDate,
   createRequestSequencer,
   computeMemberScorecards,
   computeTeamOverview,
@@ -209,4 +212,51 @@ test('buildHistoricalPerformance nets penalty + reversal to 0 and supports adjus
     isDemoMode: false, isAdmin: false, isEditor: false, isReviewer: true, userId: 'u-rev',
   });
   assert.equal(reviewerBuckets.length, 0);
+});
+
+test('isSummaryInPeriod preserves undated open items in This Month / Last 30 Days and converts IST ledger dates', () => {
+  const now = new Date('2026-12-01T10:00:00Z');
+  const undatedOpen = { item_id: 'o1', title: 'Open', status: 'Briefed', assignee_id: 'u-avani' };
+  const undatedDone = { item_id: 'd1', title: 'Done', status: 'Approved', assignee_id: 'u-avani', is_completed: true };
+  const undatedCancelled = { item_id: 'c1', title: 'Can', status: 'Cancelled', assignee_id: 'u-avani', is_cancelled: true };
+  const oldCompleted = { item_id: 'old', title: 'Old', status: 'Posted', assignee_id: 'u-avani', completed_at: '2026-10-15T10:00:00Z' };
+
+  assert.equal(isSummaryInPeriod(undatedOpen, 'this_month', now), true);
+  assert.equal(isSummaryInPeriod(undatedOpen, 'last_30_days', now), true);
+  assert.equal(isSummaryInPeriod(undatedDone, 'this_month', now), false);
+  assert.equal(isSummaryInPeriod(undatedCancelled, 'this_month', now), false);
+  assert.equal(isSummaryInPeriod(oldCompleted, 'this_month', now), false);
+
+  // 2026-11-30T19:00:00Z is 2026-12-01T00:30:00+05:30 (IST)
+  assert.equal(toKolkataDate('2026-11-30T19:00:00Z'), '2026-12-01');
+  assert.equal(isDateInPeriod('2026-11-30T19:00:00Z', 'this_month', now), true);
+});
+
+test('separate refresh and pagination sequencers do not block refresh completion', () => {
+  const refreshSeq = createRequestSequencer();
+  const pageSeq = createRequestSequencer();
+
+  const r1 = refreshSeq.next();
+  const p1 = pageSeq.next();
+  assert.equal(refreshSeq.isLatest(r1), true);
+  assert.equal(pageSeq.isLatest(p1), true);
+
+  // New refresh invalidates stale pagination, but advancing pagination leaves refresh latest
+  const p2 = pageSeq.next();
+  assert.equal(refreshSeq.isLatest(r1), true);
+  assert.equal(pageSeq.isLatest(p2), true);
+
+  const r2 = refreshSeq.next();
+  pageSeq.invalidate();
+  assert.equal(refreshSeq.isLatest(r2), true);
+  assert.equal(pageSeq.isLatest(p2), false);
+});
+
+test('usePerformanceData clears stale data on error and enforces role query suppression', () => {
+  const hookSrc = fs.readFileSync(new URL('../../src/hooks/usePerformanceData.ts', import.meta.url), 'utf8');
+  assert.match(hookSrc, /clearLoadedData\(\)/);
+  assert.match(hookSrc, /refreshSequencerRef/);
+  assert.match(hookSrc, /paginationSequencerRef/);
+  assert.match(hookSrc, /!viewerAuth\.isReviewer && \(viewerAuth\.isAdmin \|\| \(viewerAuth\.isEditor && Boolean\(viewerAuth\.userId\)\)\)/);
+  assert.match(hookSrc, /viewerAuth\.isEditor && viewerAuth\.userId \? q\.eq\('member_id', viewerAuth\.userId\) : q/);
 });

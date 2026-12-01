@@ -185,6 +185,31 @@ export function isDateInPeriod(
 }
 
 /**
+ * Filter a summary row for the selected Asia/Kolkata period.
+ * Undated open items (active pending items with no deadline/post/completed/detected date)
+ * are always included so they never silently disappear from pending counts without inventing a date.
+ */
+export function isSummaryInPeriod(
+  row: SummaryLikeRow,
+  period: PerformancePeriod,
+  now: Date = new Date()
+): boolean {
+  if (period === 'all') return true;
+  const refDate =
+    row.completed_at ||
+    row.latest_detected_at ||
+    row.original_due_date ||
+    row.due_date ||
+    row.post_date;
+  if (!refDate) {
+    const isCancelled = row.is_cancelled === true || row.status === 'Cancelled';
+    const isCompleted = row.is_completed === true || COMPLETED_STATUSES.has(row.status);
+    return !isCancelled && !isCompleted;
+  }
+  return isDateInPeriod(refDate, period, now);
+}
+
+/**
  * Mutually exclusive item work-state classifier.
  * Evaluates completion strictly against `original_due_date` (UTC date) and `delay_event_count`,
  * so submitting a revised deadline never erases original-deadline accountability.
