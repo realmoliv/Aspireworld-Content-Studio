@@ -2892,6 +2892,20 @@ td .input:focus {
   gap: 0.3rem;
 }
 
+.required-star {
+  color: #ef4444;
+  margin-left: 2px;
+}
+
+.lead-popup-modal {
+  width: 100%;
+  max-width: 32rem;
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+  overflow-x: hidden;
+  box-sizing: border-box;
+}
+
 .input-error-danger {
   border-color: #ef4444 !important;
   background: rgba(239, 68, 68, 0.05) !important;
@@ -3502,7 +3516,7 @@ td .input:focus {
 
 .mobile-card-info-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 0.5rem;
   background: var(--surface-2);
   border: 1px solid var(--line);
@@ -3513,6 +3527,7 @@ td .input:focus {
   display: flex;
   flex-direction: column;
   gap: 0.1rem;
+  min-width: 0;
 }
 
 .mobile-info-cell small {
@@ -3522,11 +3537,33 @@ td .input:focus {
 }
 
 .mobile-info-cell strong {
-  font: 600 0.82rem "Barlow";
+  font: 600 0.82rem/1.35 "Barlow";
   color: var(--white);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.mobile-info-cell strong.is-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.mobile-read-more-btn {
+  align-self: flex-start;
+  margin-top: 0.15rem;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #38bdf8;
+  font: 700 0.7rem "Barlow Condensed";
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
 }
 
 .mobile-card-hold-banner {
@@ -4274,6 +4311,23 @@ td .input:focus {
   display: block;
   height: 100%;
   background: var(--white);
+}
+
+.perf-score-breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--grey);
+}
+
+.perf-score-breakdown strong {
+  color: var(--white);
 }
 
 .perf-spotlight-list {

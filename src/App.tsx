@@ -15,6 +15,7 @@ import { PerformanceView } from '@/views/PerformanceView';
 import { DetailDrawer } from '@/views/DetailDrawer';
 import { usePerformanceData } from '@/hooks/usePerformanceData';
 import { makeItem, pillars, getUserDesignation, getTeamMemberAvatar } from '@/constants';
+import { getLocalTodayDate } from '@/lib/leadValidation';
 import type { Item, Lead, Pillar, ContentType, FilterState, ReferenceItem } from '@/types';
 
 function ContentStudioApp() {
@@ -129,7 +130,7 @@ function ContentStudioApp() {
   }, [isSupabaseConfigured, canAccessLeads]);
 
   const [selectedId, setSelectedId] = useState<string | null>(routeItemId);
-  const [month, setMonth] = useState('2026-11');
+  const [month, setMonth] = useState(() => getLocalTodayDate().slice(0, 7));
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [filters, setFilters] = useState<FilterState>({
     type: 'All',
@@ -649,45 +650,41 @@ function ContentStudioApp() {
                 canWrite={canWrite}
                 canDelete={canDelete}
                 setToast={setToast}
-                onAddLead={async () => {
+                onAddLead={async (input) => {
                   if (!canAccessLeads || !canWrite) return;
-                  const newFallbackLead: Lead = {
-                    id: `l${Date.now()}`,
-                    date: new Date().toISOString().slice(0, 10),
-                    source: 'Organic',
-                    name: 'New lead',
-                    contact: '',
-                    service: '',
-                    budget: '',
-                    status: 'New',
-                    followUp: '',
-                    owner: displayName,
-                    ownerId: user?.id || null,
-                    holdReason: '',
-                    resumeDate: '',
-                    activityLog: [
-                      {
-                        id: `act_${Date.now()}`,
-                        timestamp: new Date().toISOString(),
-                        author: displayName,
-                        action: 'Lead created',
-                        type: 'note',
-                      },
-                    ],
-                  };
-
                   if (isConnected) {
-                    try {
-                      const created = await studio.addLead();
-                      if (created) {
-                        setToast('Lead added.');
-                      }
-                    } catch (err: any) {
-                      setToast(`Failed to add lead: ${err?.message || 'Database error'}`);
+                    const created = await studio.addLead(input);
+                    if (created) {
+                      setToast(`Lead "${created.name}" added.`);
                     }
                   } else {
+                    const newFallbackLead: Lead = {
+                      id: `l${Date.now()}`,
+                      date: getLocalTodayDate(),
+                      createdAt: new Date().toISOString(),
+                      source: input.source,
+                      name: input.name,
+                      contact: input.contact,
+                      service: input.service || '',
+                      budget: input.budget || '',
+                      status: 'New',
+                      followUp: '',
+                      owner: input.owner || '',
+                      ownerId: input.ownerId ?? (user?.id || null),
+                      holdReason: '',
+                      resumeDate: '',
+                      activityLog: [
+                        {
+                          id: `act_${Date.now()}`,
+                          timestamp: new Date().toISOString(),
+                          author: displayName,
+                          action: input.notes ? `Lead created — ${input.notes}` : 'Lead created',
+                          type: 'note',
+                        },
+                      ],
+                    };
                     setLocalLeads((prev) => [...prev, newFallbackLead]);
-                    setToast('Lead added.');
+                    setToast(`Lead "${newFallbackLead.name}" added.`);
                   }
                 }}
                 onUpdateLead={async (leadId, patch) => {

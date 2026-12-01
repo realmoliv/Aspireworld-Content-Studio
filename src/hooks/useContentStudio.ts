@@ -4,6 +4,7 @@ import { uploadAssetFile, deleteAssetFile, getSignedAssetUrl, formatFileSize } f
 import { getChecklistForType, defaultTeamMembers, getTeamMemberAvatar } from '@/constants';
 import type { Database } from '@/lib/database.types';
 import type { TeamMember, Lead, LeadActivity } from '@/types';
+import { getLocalTodayDate, validateNewLeadForm, type NewLeadInput } from '@/lib/leadValidation';
 
 export type Screen = 'calendar' | 'board' | 'references' | 'templates' | 'planner' | 'leads';
 export type Status =
@@ -349,6 +350,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
           return {
             id: l.id,
             date: l.lead_date,
+            createdAt: l.created_at || undefined,
             source: l.source,
             name: l.name,
             contact: l.contact || '',
@@ -852,35 +854,49 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     }
   };
 
-  const addLead = async () => {
+  const addLead = async (input: NewLeadInput) => {
     if (!enabled || !canAccessLeads || !canWrite) return null;
 
+    const validation = validateNewLeadForm(input);
+    if (!validation.valid || !validation.sanitized) {
+      const firstError =
+        validation.errors.name || validation.errors.contact || validation.errors.source || 'Invalid lead input.';
+      throw new Error(firstError);
+    }
+
+    const sanitized = validation.sanitized;
     const isUUID = (val?: string | null) =>
       Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
 
+    const actionBase = sanitized.owner
+      ? `Lead created and assigned to ${sanitized.owner}`
+      : 'Lead created';
+    const activityLog: LeadActivity[] = [
+      {
+        id: `act_${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        author: sanitized.createdBy || 'System',
+        action: sanitized.notes ? `${actionBase} — ${sanitized.notes}` : actionBase,
+        type: 'note',
+      },
+    ];
+
     const newLead: Lead = {
       id: `l${Date.now()}`,
-      date: new Date().toISOString().slice(0, 10),
-      source: 'Organic',
-      name: 'New lead',
-      contact: '',
-      service: '',
-      budget: '',
+      date: getLocalTodayDate(),
+      createdAt: new Date().toISOString(),
+      source: sanitized.source,
+      name: sanitized.name,
+      contact: sanitized.contact,
+      service: sanitized.service || '',
+      budget: sanitized.budget || '',
       status: 'New',
       followUp: '',
-      owner: '',
-      ownerId: isUUID(userId) ? userId : null,
+      owner: sanitized.owner || '',
+      ownerId: isUUID(sanitized.ownerId) ? sanitized.ownerId : isUUID(userId) ? userId : null,
       holdReason: '',
       resumeDate: '',
-      activityLog: [
-        {
-          id: `act_${Date.now()}`,
-          timestamp: new Date().toISOString(),
-          author: 'System',
-          action: 'Lead created',
-          type: 'note',
-        },
-      ],
+      activityLog,
     };
 
     if (!isSupabaseConfigured) {
@@ -905,15 +921,15 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         contact: newLead.contact,
         service: newLead.service,
         budget: newLead.budget,
-        status: newLead.status,
-        owner_id: userId,
+        status: 'New',
+        owner_id: newLead.ownerId || userId,
         activity_log: newLead.activityLog,
       };
 
       let { data, error: insertErr } = await supabase
         .from('leads')
         .insert(insertPayload)
-        .select('id')
+        .select('id, created_at, lead_date')
         .single();
 
       if (insertErr && (insertErr.code === '42703' || insertErr.message?.includes('column'))) {
@@ -921,7 +937,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         const retry = await supabase
           .from('leads')
           .insert(insertPayload)
-          .select('id')
+          .select('id, created_at, lead_date')
           .single();
         data = retry.data;
         insertErr = retry.error;
@@ -935,7 +951,14 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         throw insertErr;
       }
 
-      const persistedLead = data ? { ...newLead, id: data.id } : newLead;
+      const persistedLead = data
+        ? {
+            ...newLead,
+            id: data.id,
+            date: (data as any).lead_date || newLead.date,
+            createdAt: (data as any).created_at || newLead.createdAt,
+          }
+        : newLead;
       saveLeadMetaCache(persistedLead.id, {
         owner: persistedLead.owner,
         ownerId: persistedLead.ownerId,
@@ -943,7 +966,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         resumeDate: persistedLead.resumeDate,
         activityLog: persistedLead.activityLog,
       });
-      setLeads((curr) => [...curr, persistedLead]);
+      setLeads((curr) => [persistedLead, ...curr]);
       return persistedLead;
     } catch (e) {
       console.error('Error adding lead in Supabase:', e);

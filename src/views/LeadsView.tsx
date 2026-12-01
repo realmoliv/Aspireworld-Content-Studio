@@ -7,10 +7,21 @@ import {
   holdReasons,
   dateChangeReasons,
   leadStatusConfig,
-  getUserTitleCaseDesignation,
   defaultTeamMembers,
   getTeamMemberAvatar,
 } from '@/constants';
+
+import {
+  formatLeadCalendarDate,
+  formatLeadCreationDate,
+  getCalendarDaysDifference,
+  getLocalOffsetDate,
+  getLocalTodayDate,
+  validateDateChangeForm,
+  validateNewLeadForm,
+  type NewLeadInput,
+  type NewLeadValidationErrors,
+} from '@/lib/leadValidation';
 
 interface LeadsViewProps {
   leads: Lead[];
@@ -20,60 +31,15 @@ interface LeadsViewProps {
   canWrite?: boolean;
   canDelete?: boolean;
   setToast?: (msg: string) => void;
-  onAddLead?: () => void;
+  onAddLead?: (input: NewLeadInput) => Promise<void> | void;
   onUpdateLead?: (leadId: string, patch: Partial<Lead>) => Promise<void> | void;
   onDeleteLead?: (leadId: string) => void;
 }
 
-function getDaysDifference(dateStr?: string): {
-  diff: number | null;
-  isToday: boolean;
-  isOverdue: boolean;
-  formatted: string;
-} {
-  if (!dateStr) {
-    return { diff: null, isToday: false, isOverdue: false, formatted: 'No follow-up set' };
-  }
-
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-
-  const target = new Date(dateStr);
-  target.setHours(0, 0, 0, 0);
-
-  const diffTime = target.getTime() - today.getTime();
-  const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
-
-  const isToday = diffDays === 0;
-  const isOverdue = diffDays < 0;
-
-  return {
-    diff: diffDays,
-    isToday,
-    isOverdue,
-    formatted: dateStr,
-  };
-}
-
-function formatLeadDate(dateStr?: string): string {
-  if (!dateStr) return '—';
-  try {
-    const d = new Date(dateStr);
-    return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
-  } catch {
-    return dateStr;
-  }
-}
-
-function getOffsetDate(days: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() + days);
-  return d.toISOString().slice(0, 10);
-}
-
-function getTodayDate(): string {
-  return new Date().toISOString().slice(0, 10);
-}
+const getDaysDifference = getCalendarDaysDifference;
+const formatLeadDate = formatLeadCalendarDate;
+const getOffsetDate = getLocalOffsetDate;
+const getTodayDate = getLocalTodayDate;
 
 export function LeadsView({
   leads,
@@ -116,8 +82,24 @@ export function LeadsView({
     oldDate: string;
     newDate: string;
   } | null>(null);
-  const [selectedDateReason, setSelectedDateReason] = useState<string>('Client rescheduled');
+  const [selectedDateReason, setSelectedDateReason] = useState<string>('');
   const [customDateReason, setCustomDateReason] = useState<string>('');
+  const [isSavingDateChange, setIsSavingDateChange] = useState<boolean>(false);
+  const [dateChangeSubmitError, setDateChangeSubmitError] = useState<string>('');
+
+  // New Lead Modal State (Poka-Yoke creation)
+  const [newLeadModalOpen, setNewLeadModalOpen] = useState<boolean>(false);
+  const [newLeadName, setNewLeadName] = useState<string>('');
+  const [newLeadContact, setNewLeadContact] = useState<string>('');
+  const [newLeadSource, setNewLeadSource] = useState<string>('');
+  const [newLeadService, setNewLeadService] = useState<string>('');
+  const [newLeadBudget, setNewLeadBudget] = useState<string>('');
+  const [newLeadOwner, setNewLeadOwner] = useState<string>('');
+  const [newLeadNotes, setNewLeadNotes] = useState<string>('');
+  const [newLeadTouched, setNewLeadTouched] = useState<{ name?: boolean; contact?: boolean; source?: boolean }>({});
+  const [newLeadSubmitErrors, setNewLeadSubmitErrors] = useState<NewLeadValidationErrors & { general?: string }>({});
+  const [isAddingLead, setIsAddingLead] = useState<boolean>(false);
+  const isAddingLeadRef = useRef<boolean>(false);
 
   // Call Booked Modal State
   const [callBookedModalLead, setCallBookedModalLead] = useState<Lead | null>(null);
@@ -133,6 +115,7 @@ export function LeadsView({
 
   // Expandable row details (for compact table / mobile view)
   const [expandedLeadIds, setExpandedLeadIds] = useState<Set<string>>(new Set());
+  const [expandedServiceIds, setExpandedServiceIds] = useState<Set<string>>(new Set());
 
   // Filters & Search
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
@@ -165,6 +148,7 @@ export function LeadsView({
   // Body scroll lock when any modal is open
   useEffect(() => {
     const isAnyModalOpen = Boolean(
+      newLeadModalOpen ||
       onHoldModalLead ||
       dateChangeModal ||
       callBookedModalLead ||
@@ -180,6 +164,7 @@ export function LeadsView({
       };
     }
   }, [
+    newLeadModalOpen,
     onHoldModalLead,
     dateChangeModal,
     callBookedModalLead,
@@ -194,9 +179,11 @@ export function LeadsView({
       if (e.key === 'Escape') {
         if (showUnsavedDiscardModal) {
           setShowUnsavedDiscardModal(false);
+        } else if (newLeadModalOpen && !isAddingLead) {
+          setNewLeadModalOpen(false);
         } else if (onHoldModalLead) {
           requestCloseHoldModal();
-        } else if (dateChangeModal) {
+        } else if (dateChangeModal && !isSavingDateChange) {
           setDateChangeModal(null);
         } else if (callBookedModalLead) {
           setCallBookedModalLead(null);
@@ -220,34 +207,109 @@ export function LeadsView({
     });
   };
 
-  const add = () => {
+  const toggleServiceExpanded = (id: string) => {
+    setExpandedServiceIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const newLeadValidation = useMemo(
+    () =>
+      validateNewLeadForm({
+        name: newLeadName,
+        contact: newLeadContact,
+        source: newLeadSource,
+        service: newLeadService,
+        budget: newLeadBudget,
+        owner: newLeadOwner,
+        notes: newLeadNotes,
+      }),
+    [newLeadName, newLeadContact, newLeadSource, newLeadService, newLeadBudget, newLeadOwner, newLeadNotes]
+  );
+
+  const openNewLeadModal = () => {
     if (!canWrite) return;
-    if (onAddLead) {
-      onAddLead();
-    } else {
-      const newLead: Lead = {
-        id: `l${Date.now()}`,
-        date: getTodayDate(),
-        source: 'Organic',
-        name: 'New lead',
-        contact: '',
-        service: '',
-        budget: '',
-        status: 'New',
-        followUp: '',
-        owner: currentUser,
-        activityLog: [
-          {
-            id: `act_${Date.now()}`,
-            timestamp: new Date().toISOString(),
-            author: currentUser,
-            action: 'Lead created',
-            type: 'note',
-          },
-        ],
-      };
-      setLeads((prev) => [newLead, ...prev]);
+    setNewLeadName('');
+    setNewLeadContact('');
+    setNewLeadSource('');
+    setNewLeadService('');
+    setNewLeadBudget('');
+    setNewLeadOwner('');
+    setNewLeadNotes('');
+    setNewLeadTouched({});
+    setNewLeadSubmitErrors({});
+    setIsAddingLead(false);
+    isAddingLeadRef.current = false;
+    setNewLeadModalOpen(true);
+  };
+
+  const submitNewLead = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!canWrite || isAddingLead || isAddingLeadRef.current) return;
+
+    setNewLeadTouched({ name: true, contact: true, source: true });
+    if (!newLeadValidation.valid || !newLeadValidation.sanitized) {
+      setNewLeadSubmitErrors(newLeadValidation.errors);
+      return;
     }
+
+    isAddingLeadRef.current = true;
+    setIsAddingLead(true);
+    setNewLeadSubmitErrors({});
+
+    const matchedMember = effectiveTeamMembers.find((m) => m.full_name === newLeadValidation.sanitized!.owner);
+    const payload: NewLeadInput = {
+      ...newLeadValidation.sanitized,
+      ownerId: matchedMember?.id || null,
+      createdBy: currentUser,
+    };
+
+    try {
+      if (onAddLead) {
+        await onAddLead(payload);
+      } else {
+        const newLead: Lead = {
+          id: `l${Date.now()}`,
+          date: getTodayDate(),
+          createdAt: new Date().toISOString(),
+          source: payload.source,
+          name: payload.name,
+          contact: payload.contact,
+          service: payload.service || '',
+          budget: payload.budget || '',
+          status: 'New',
+          followUp: '',
+          owner: payload.owner || '',
+          ownerId: payload.ownerId ?? null,
+          activityLog: [
+            {
+              id: `act_${Date.now()}`,
+              timestamp: new Date().toISOString(),
+              author: currentUser,
+              action: payload.notes ? `Lead created — ${payload.notes}` : 'Lead created',
+              type: 'note',
+            },
+          ],
+        };
+        setLeads((prev) => [newLead, ...prev]);
+        if (setToast) setToast(`Lead "${newLead.name}" added.`);
+      }
+      setNewLeadModalOpen(false);
+    } catch (err: any) {
+      setNewLeadSubmitErrors({
+        general: err?.message || 'Failed to create lead. Your form inputs were preserved.',
+      });
+    } finally {
+      isAddingLeadRef.current = false;
+      setIsAddingLead(false);
+    }
+  };
+
+  const add = () => {
+    openNewLeadModal();
   };
 
   const update = async (id: string, patch: Partial<Lead>) => {
@@ -498,17 +560,49 @@ export function LeadsView({
     }
   };
 
-  // Date Change Handler
+  // Date Change Validation & Handlers
+  const dateChangeValidation = useMemo(() => {
+    if (!dateChangeModal) {
+      return { valid: false, errors: {}, effectiveReason: '' };
+    }
+    return validateDateChangeForm({
+      oldDate: dateChangeModal.oldDate,
+      newDate: dateChangeModal.newDate,
+      selectedReason: selectedDateReason,
+      customNote: customDateReason,
+    });
+  }, [dateChangeModal, selectedDateReason, customDateReason]);
+
+  const openDateChangeModal = (lead: Lead, initialNewDate?: string) => {
+    if (!canWrite) return;
+    const oldDate = lead.followUp || '';
+    setDateChangeModal({
+      lead,
+      oldDate,
+      newDate: initialNewDate !== undefined ? initialNewDate : oldDate,
+    });
+    setSelectedDateReason('');
+    setCustomDateReason('');
+    setDateChangeSubmitError('');
+    setIsSavingDateChange(false);
+  };
+
   const confirmDateChange = async () => {
-    if (!canWrite || !dateChangeModal) return;
+    if (!canWrite || !dateChangeModal || isSavingDateChange) return;
+    if (!dateChangeValidation.valid) return;
+
     const { lead, newDate, oldDate } = dateChangeModal;
-    const effectiveReason = customDateReason.trim() || selectedDateReason;
+    const effectiveReason = dateChangeValidation.effectiveReason;
     const formattedOld = formatLeadDate(oldDate);
     const formattedNew = formatLeadDate(newDate);
 
-    const actionText = `${currentUser} changed follow-up date from ${formattedOld} to ${formattedNew}.\nReason: ${effectiveReason}`;
+    const actionText = oldDate
+      ? `${currentUser} changed follow-up date from ${formattedOld} to ${formattedNew}.\nReason: ${effectiveReason}`
+      : `${currentUser} set follow-up date to ${formattedNew}.\nReason: ${effectiveReason}`;
     const newLog = logActivity(lead, actionText, 'date_change');
 
+    setIsSavingDateChange(true);
+    setDateChangeSubmitError('');
     try {
       await update(lead.id, {
         followUp: newDate,
@@ -519,7 +613,11 @@ export function LeadsView({
       setDateChangeModal(null);
       if (setToast) setToast(`Follow-up date updated to ${formattedNew}.`);
     } catch (err: any) {
-      if (setToast) setToast(`Failed to update date: ${err?.message || 'Database error'}`);
+      const msg = err?.message || 'Database error';
+      setDateChangeSubmitError(`Failed to update date: ${msg}`);
+      if (setToast) setToast(`Failed to update date: ${msg}`);
+    } finally {
+      setIsSavingDateChange(false);
     }
   };
 
@@ -527,29 +625,7 @@ export function LeadsView({
     if (!canWrite) return;
     const oldDate = lead.followUp || '';
     if (newDate === oldDate) return;
-
-    if (oldDate && oldDate !== newDate) {
-      setDateChangeModal({
-        lead,
-        oldDate,
-        newDate,
-      });
-      setSelectedDateReason('Client rescheduled');
-      setCustomDateReason('');
-    } else {
-      const actionText = `${currentUser} scheduled follow-up for ${formatLeadDate(newDate)}`;
-      const newLog = logActivity(lead, actionText, 'date_change');
-      try {
-        await update(lead.id, {
-          followUp: newDate,
-          ...(lead.status === 'On hold' && { resumeDate: newDate }),
-          activityLog: newLog,
-        });
-        if (setToast) setToast(`Follow-up date updated to ${formatLeadDate(newDate)}.`);
-      } catch (err: any) {
-        if (setToast) setToast(`Failed to update date: ${err?.message || 'Database error'}`);
-      }
-    }
+    openDateChangeModal(lead, newDate);
   };
 
   // Owner Change
@@ -785,13 +861,7 @@ export function LeadsView({
                       <button
                         type="button"
                         className="queue-action-btn primary"
-                        onClick={() => {
-                          setDateChangeModal({
-                            lead: l,
-                            oldDate: l.followUp || '',
-                            newDate: getOffsetDate(3),
-                          });
-                        }}
+                        onClick={() => openDateChangeModal(l)}
                       >
                         RESCHEDULE ↗
                       </button>
@@ -905,7 +975,7 @@ export function LeadsView({
                           <span className="meta-dot">•</span>
                           <span className="lead-source-badge">{l.source}</span>
                           <span className="meta-dot">•</span>
-                          <span className="lead-date-text">{formatLeadDate(l.date)}</span>
+                          <span className="lead-date-text">{formatLeadCreationDate(l.createdAt, l.date)}</span>
                         </div>
                       </div>
                     </td>
@@ -965,7 +1035,7 @@ export function LeadsView({
                         <option value="">Unassigned</option>
                         {effectiveTeamMembers.map((m) => (
                           <option key={m.id} value={m.full_name}>
-                            {m.full_name} ({getUserTitleCaseDesignation(m.full_name, m.role)})
+                            {m.full_name}
                           </option>
                         ))}
                         {l.owner && !effectiveTeamMembers.some((m) => m.full_name === getSelectedOwnerValue(l.owner)) && (
@@ -979,14 +1049,7 @@ export function LeadsView({
                       <div className="cell-followup-compact">
                         <div
                           className="followup-interactive-date"
-                          onClick={() => {
-                            if (!canWrite) return;
-                            setDateChangeModal({
-                              lead: l,
-                              oldDate: l.followUp || '',
-                              newDate: getOffsetDate(3),
-                            });
-                          }}
+                          onClick={() => openDateChangeModal(l)}
                           title={canWrite ? 'Click to reschedule follow-up date' : 'Follow-up date'}
                         >
                           <span>📅 {formatLeadDate(l.followUp)}</span>
@@ -1257,7 +1320,22 @@ export function LeadsView({
               <div className="mobile-card-info-grid">
                 <div className="mobile-info-cell">
                   <small>SERVICE</small>
-                  <strong>{l.service || 'Service TBD'}</strong>
+                  <strong
+                    className={
+                      (l.service || '').length > 48 && !expandedServiceIds.has(l.id) ? 'is-clamped' : ''
+                    }
+                  >
+                    {l.service || 'Service TBD'}
+                  </strong>
+                  {(l.service || '').length > 48 && (
+                    <button
+                      type="button"
+                      className="mobile-read-more-btn"
+                      onClick={() => toggleServiceExpanded(l.id)}
+                    >
+                      {expandedServiceIds.has(l.id) ? 'Show less' : 'Read more'}
+                    </button>
+                  )}
                 </div>
                 <div className="mobile-info-cell">
                   <small>BUDGET</small>
@@ -1385,7 +1463,7 @@ export function LeadsView({
                       <option value="">Unassigned</option>
                       {effectiveTeamMembers.map((m) => (
                         <option key={m.id} value={m.full_name}>
-                          {m.full_name} ({getUserTitleCaseDesignation(m.full_name, m.role)})
+                          {m.full_name}
                         </option>
                       ))}
                     </Select>
@@ -1773,7 +1851,12 @@ export function LeadsView({
           3. DATE CHANGE AUDIT MODAL
           ========================================================================= */}
       {dateChangeModal && (
-        <div className="modal-backdrop" onClick={() => setDateChangeModal(null)}>
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!isSavingDateChange) setDateChangeModal(null);
+          }}
+        >
           <div className="modal-content lead-popup-modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
               <div>
@@ -1784,6 +1867,7 @@ export function LeadsView({
               <button
                 type="button"
                 className="modal-close-btn"
+                disabled={isSavingDateChange}
                 onClick={() => setDateChangeModal(null)}
               >
                 ✕
@@ -1793,50 +1877,112 @@ export function LeadsView({
             <div className="modal-body">
               <div className="date-change-visual">
                 <div>
-                  <small>PREVIOUS DATE</small>
+                  <small>PREVIOUS DATE (READ-ONLY)</small>
                   <strong>{formatLeadDate(dateChangeModal.oldDate)}</strong>
                 </div>
                 <span>➔</span>
                 <div>
-                  <small>NEW FOLLOW-UP</small>
+                  <small>SELECTED NEW DATE</small>
                   <strong className="text-highlight">
-                    {formatLeadDate(dateChangeModal.newDate)}
+                    {dateChangeModal.newDate ? formatLeadDate(dateChangeModal.newDate) : 'Select a date'}
                   </strong>
                 </div>
               </div>
 
               <div className="modal-field-block">
-                <span className="eyebrow">WHY DID THE DATE CHANGE? (REQUIRED):</span>
+                <label className="eyebrow" htmlFor="track-date-change-input">
+                  NEW FOLLOW-UP DATE <span className="required-star">*</span>
+                </label>
+                <Input
+                  id="track-date-change-input"
+                  type="date"
+                  required
+                  value={dateChangeModal.newDate}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setDateChangeModal((prev) => (prev ? { ...prev, newDate: nextVal } : prev));
+                    setDateChangeSubmitError('');
+                  }}
+                  className={dateChangeValidation.errors.newDate ? 'input-error-danger' : ''}
+                />
+                {dateChangeValidation.errors.newDate && (
+                  <div className="field-error-msg">{dateChangeValidation.errors.newDate}</div>
+                )}
+              </div>
+
+              <div className="modal-field-block">
+                <span className="eyebrow">
+                  WHY DID THE DATE CHANGE? <span className="required-star">*</span>
+                </span>
                 <div className="chips-grid">
                   {dateChangeReasons.map((r) => (
                     <button
                       key={r}
                       type="button"
                       className={`chip-btn ${selectedDateReason === r ? 'active' : ''}`}
-                      onClick={() => setSelectedDateReason(r)}
+                      onClick={() => {
+                        setSelectedDateReason(r);
+                        setDateChangeSubmitError('');
+                      }}
                     >
                       {r}
                     </button>
                   ))}
                 </div>
+                {dateChangeValidation.errors.reason && (
+                  <div className="field-error-msg">{dateChangeValidation.errors.reason}</div>
+                )}
               </div>
 
               <div className="modal-field-block">
-                <span className="eyebrow">CUSTOM REASON / NOTE:</span>
+                <label className="eyebrow" htmlFor="track-date-change-note">
+                  {selectedDateReason === 'Custom reason' ? (
+                    <>
+                      CUSTOM REASON NOTE <span className="required-star">*</span>
+                    </>
+                  ) : (
+                    'ADDITIONAL NOTE (OPTIONAL)'
+                  )}
+                </label>
                 <Input
+                  id="track-date-change-note"
                   value={customDateReason}
-                  placeholder="Or enter custom reason for audit log..."
-                  onChange={(e) => setCustomDateReason(e.target.value)}
+                  placeholder={
+                    selectedDateReason === 'Custom reason'
+                      ? 'Enter the custom reason for this date change...'
+                      : 'Optional context for the audit log...'
+                  }
+                  onChange={(e) => {
+                    setCustomDateReason(e.target.value);
+                    setDateChangeSubmitError('');
+                  }}
+                  className={dateChangeValidation.errors.customNote ? 'input-error-danger' : ''}
                 />
+                {dateChangeValidation.errors.customNote && (
+                  <div className="field-error-msg">{dateChangeValidation.errors.customNote}</div>
+                )}
               </div>
+
+              {dateChangeSubmitError && (
+                <div className="field-error-msg">{dateChangeSubmitError}</div>
+              )}
             </div>
 
             <div className="modal-foot">
-              <Button type="button" onClick={() => setDateChangeModal(null)}>
+              <Button
+                type="button"
+                disabled={isSavingDateChange}
+                onClick={() => setDateChangeModal(null)}
+              >
                 CANCEL
               </Button>
-              <Button type="button" variant="primary" onClick={confirmDateChange}>
-                SAVE DATE CHANGE
+              <Button
+                type="button"
+                variant="primary"
+                disabled={!dateChangeValidation.valid || isSavingDateChange}
+                onClick={confirmDateChange}
+              >
+                {isSavingDateChange ? 'SAVING...' : 'SAVE DATE CHANGE'}
               </Button>
             </div>
           </div>
@@ -2048,6 +2194,208 @@ export function LeadsView({
               </Button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* =========================================================================
+          6. NEW LEAD CREATION MODAL (POKA-YOKE VALIDATED)
+          ========================================================================= */}
+      {newLeadModalOpen && (
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!isAddingLead) setNewLeadModalOpen(false);
+          }}
+        >
+          <form
+            className="modal-content lead-popup-modal"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={submitNewLead}
+            noValidate
+          >
+            <div className="modal-head">
+              <div>
+                <span className="eyebrow">CLIENT PIPELINE • POKA-YOKE</span>
+                <h3>NEW LEAD</h3>
+                <small className="modal-sub-lead">STATUS: NEW (AUTOMATIC)</small>
+              </div>
+              <button
+                type="button"
+                className="modal-close-btn"
+                disabled={isAddingLead}
+                onClick={() => setNewLeadModalOpen(false)}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="modal-body">
+              <div className="modal-field-block">
+                <label className="eyebrow" htmlFor="new-lead-name">
+                  LEAD NAME <span className="required-star">*</span>
+                </label>
+                <Input
+                  id="new-lead-name"
+                  required
+                  value={newLeadName}
+                  placeholder="Full name or company name"
+                  onBlur={() => setNewLeadTouched((p) => ({ ...p, name: true }))}
+                  onChange={(e) => {
+                    setNewLeadName(e.target.value);
+                    setNewLeadSubmitErrors((p) => ({ ...p, name: undefined, general: undefined }));
+                  }}
+                  className={
+                    (newLeadTouched.name && newLeadValidation.errors.name) || newLeadSubmitErrors.name
+                      ? 'input-error-danger'
+                      : ''
+                  }
+                />
+                {((newLeadTouched.name && newLeadValidation.errors.name) || newLeadSubmitErrors.name) && (
+                  <div className="field-error-msg">
+                    {newLeadSubmitErrors.name || newLeadValidation.errors.name}
+                  </div>
+                )}
+              </div>
+
+              <div className="modal-field-block">
+                <label className="eyebrow" htmlFor="new-lead-contact">
+                  PHONE NUMBER <span className="required-star">*</span>
+                </label>
+                <Input
+                  id="new-lead-contact"
+                  type="tel"
+                  required
+                  value={newLeadContact}
+                  placeholder="+91 98765 43210"
+                  onBlur={() => setNewLeadTouched((p) => ({ ...p, contact: true }))}
+                  onChange={(e) => {
+                    setNewLeadContact(e.target.value);
+                    setNewLeadSubmitErrors((p) => ({ ...p, contact: undefined, general: undefined }));
+                  }}
+                  className={
+                    (newLeadTouched.contact && newLeadValidation.errors.contact) || newLeadSubmitErrors.contact
+                      ? 'input-error-danger'
+                      : ''
+                  }
+                />
+                {((newLeadTouched.contact && newLeadValidation.errors.contact) ||
+                  newLeadSubmitErrors.contact) && (
+                  <div className="field-error-msg">
+                    {newLeadSubmitErrors.contact || newLeadValidation.errors.contact}
+                  </div>
+                )}
+              </div>
+
+              <div className="modal-field-block">
+                <label className="eyebrow" htmlFor="new-lead-source">
+                  LEAD SOURCE <span className="required-star">*</span>
+                </label>
+                <Select
+                  id="new-lead-source"
+                  required
+                  value={newLeadSource}
+                  onBlur={() => setNewLeadTouched((p) => ({ ...p, source: true }))}
+                  onChange={(e) => {
+                    setNewLeadSource(e.target.value);
+                    setNewLeadTouched((p) => ({ ...p, source: true }));
+                    setNewLeadSubmitErrors((p) => ({ ...p, source: undefined, general: undefined }));
+                  }}
+                  className={
+                    (newLeadTouched.source && newLeadValidation.errors.source) || newLeadSubmitErrors.source
+                      ? 'input-error-danger'
+                      : ''
+                  }
+                >
+                  <option value="">Select lead source...</option>
+                  {leadSources.map((src) => (
+                    <option key={src} value={src}>
+                      {src}
+                    </option>
+                  ))}
+                </Select>
+                {((newLeadTouched.source && newLeadValidation.errors.source) || newLeadSubmitErrors.source) && (
+                  <div className="field-error-msg">
+                    {newLeadSubmitErrors.source || newLeadValidation.errors.source}
+                  </div>
+                )}
+              </div>
+
+              <div className="modal-field-block">
+                <label className="eyebrow" htmlFor="new-lead-owner">
+                  ASSIGNED TO (OPTIONAL)
+                </label>
+                <Select
+                  id="new-lead-owner"
+                  value={newLeadOwner}
+                  onChange={(e) => setNewLeadOwner(e.target.value)}
+                >
+                  <option value="">Unassigned</option>
+                  {effectiveTeamMembers.map((m) => (
+                    <option key={m.id} value={m.full_name}>
+                      {m.full_name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+
+              <div className="modal-field-block">
+                <label className="eyebrow" htmlFor="new-lead-service">
+                  SERVICE / REQUIREMENT (OPTIONAL)
+                </label>
+                <Input
+                  id="new-lead-service"
+                  value={newLeadService}
+                  placeholder="e.g., Reels Package, Brand Shoot"
+                  onChange={(e) => setNewLeadService(e.target.value)}
+                />
+              </div>
+
+              <div className="modal-field-block">
+                <label className="eyebrow" htmlFor="new-lead-budget">
+                  BUDGET (OPTIONAL)
+                </label>
+                <Input
+                  id="new-lead-budget"
+                  value={newLeadBudget}
+                  placeholder="e.g., ₹45,000 / mo"
+                  onChange={(e) => setNewLeadBudget(e.target.value)}
+                />
+              </div>
+
+              <div className="modal-field-block">
+                <label className="eyebrow" htmlFor="new-lead-notes">
+                  NOTES (OPTIONAL)
+                </label>
+                <Input
+                  id="new-lead-notes"
+                  value={newLeadNotes}
+                  placeholder="Initial context or call notes..."
+                  onChange={(e) => setNewLeadNotes(e.target.value)}
+                />
+              </div>
+
+              {newLeadSubmitErrors.general && (
+                <div className="field-error-msg">{newLeadSubmitErrors.general}</div>
+              )}
+            </div>
+
+            <div className="modal-foot">
+              <Button
+                type="button"
+                disabled={isAddingLead}
+                onClick={() => setNewLeadModalOpen(false)}
+              >
+                CANCEL
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={!newLeadValidation.valid || isAddingLead}
+              >
+                {isAddingLead ? 'CREATING...' : 'CREATE LEAD'}
+              </Button>
+            </div>
+          </form>
         </div>
       )}
     </div>

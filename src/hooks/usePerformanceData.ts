@@ -4,6 +4,8 @@ import type { TeamMember } from '@/types';
 import {
   classifyFetchError,
   createRequestSequencer,
+  type CalendarItemLikeRow,
+  type LeadScoreLikeRow,
   type LedgerEntryLikeRow,
   type MemberLikeRow,
   type PerformanceViewerAuth,
@@ -32,6 +34,8 @@ export interface UsePerformanceDataResult {
   summaries: SummaryLikeRow[];
   scoreTotals: ScoreTotalLikeRow[];
   ledgerEntries: LedgerEntryLikeRow[];
+  leads: LeadScoreLikeRow[];
+  calendarItems: CalendarItemLikeRow[];
   refresh: () => Promise<void>;
   loadMoreLedger: () => Promise<void>;
 }
@@ -139,6 +143,59 @@ const DEMO_LEDGER: LedgerEntryLikeRow[] = [
   },
 ];
 
+const DEMO_LEADS: LeadScoreLikeRow[] = [
+  {
+    id: 'demo-lead-1',
+    owner_id: 'tm_akshay',
+    status: 'Closed',
+    follow_up: '2026-11-25',
+    lead_date: '2026-11-12',
+    activity_log: [
+      { author: 'Akshay Kumar', action: 'Lead created', type: 'note' },
+      { author: 'Akshay Kumar', action: 'Akshay Kumar changed lead status from Qualified to Closed.', type: 'status' },
+    ],
+  },
+  {
+    id: 'demo-lead-2',
+    owner_id: 'tm_sanchit',
+    status: 'Qualified',
+    follow_up: '2026-12-05',
+    lead_date: '2026-11-28',
+    activity_log: [
+      { author: 'Akshay Kumar', action: 'Lead created and assigned to Sanchit', type: 'note' },
+      { author: 'Sanchit', action: 'Sanchit changed lead status from New to Qualified.', type: 'status' },
+    ],
+  },
+  {
+    id: 'demo-lead-3',
+    owner_id: 'tm_avani',
+    status: 'Call booked',
+    follow_up: '2026-12-03',
+    lead_date: '2026-11-29',
+    activity_log: [
+      { author: 'Avani', action: 'Lead created', type: 'note' },
+      { author: 'Avani', action: 'Avani changed lead status from New to Call booked.', type: 'status' },
+    ],
+  },
+  {
+    id: 'demo-lead-4',
+    owner_id: 'tm_sanchit',
+    status: 'New',
+    follow_up: '2026-11-20',
+    lead_date: '2026-11-15',
+    activity_log: [
+      { author: 'Akshay Kumar', action: 'Lead created and assigned to Sanchit', type: 'note' },
+    ],
+  },
+];
+
+const DEMO_CALENDAR_ITEMS: CalendarItemLikeRow[] = [
+  { id: 'demo-1', created_by: 'tm_akshay', assignee_id: 'tm_avani', status: 'Approved', post_date: '2026-11-20' },
+  { id: 'demo-2', created_by: 'tm_akshay', assignee_id: 'tm_sanchit', status: 'Posted', post_date: '2026-11-24' },
+  { id: 'demo-3', created_by: 'tm_akshay', assignee_id: 'tm_sanchit', status: 'In Design/Edit', post_date: '2026-11-26' },
+  { id: 'demo-4', created_by: 'tm_akshay', assignee_id: 'tm_akshay', status: 'Briefed', post_date: '2026-12-10' },
+];
+
 export function usePerformanceData(
   viewerAuth: PerformanceViewerAuth,
   fallbackMembers: TeamMember[],
@@ -154,6 +211,8 @@ export function usePerformanceData(
   const [summaries, setSummaries] = useState<SummaryLikeRow[]>([]);
   const [scoreTotals, setScoreTotals] = useState<ScoreTotalLikeRow[]>([]);
   const [ledgerEntries, setLedgerEntries] = useState<LedgerEntryLikeRow[]>([]);
+  const [leads, setLeads] = useState<LeadScoreLikeRow[]>([]);
+  const [calendarItems, setCalendarItems] = useState<CalendarItemLikeRow[]>([]);
 
   const mountedRef = useRef(true);
   const refreshSequencerRef = useRef(createRequestSequencer());
@@ -173,6 +232,8 @@ export function usePerformanceData(
     setSummaries([]);
     setScoreTotals([]);
     setLedgerEntries([]);
+    setLeads([]);
+    setCalendarItems([]);
     setAccountabilityAvailable(false);
     setHasMoreLedger(false);
     ledgerOffsetRef.current = 0;
@@ -201,6 +262,8 @@ export function usePerformanceData(
       setSummaries(DEMO_SUMMARIES);
       setScoreTotals(DEMO_TOTALS);
       setLedgerEntries(DEMO_LEDGER);
+      setLeads(DEMO_LEADS);
+      setCalendarItems(DEMO_CALENDAR_ITEMS);
       setAccountabilityAvailable(true);
       setHasMoreLedger(false);
       setStatus('ok');
@@ -238,10 +301,24 @@ export function usePerformanceData(
           })()
         : Promise.resolve({ data: [] as LedgerEntryLikeRow[], error: null });
 
-      const [summaryRes, totalsRes, ledgerRes] = await Promise.all([
+      const leadsPromise = canQueryScores
+        ? supabase
+            .from('leads')
+            .select('id, owner_id, status, follow_up, lead_date, created_at, activity_log')
+        : Promise.resolve({ data: [] as LeadScoreLikeRow[], error: null });
+
+      const calendarItemsPromise = canQueryScores
+        ? supabase
+            .from('items')
+            .select('id, created_by, assignee_id, status, post_date')
+        : Promise.resolve({ data: [] as CalendarItemLikeRow[], error: null });
+
+      const [summaryRes, totalsRes, ledgerRes, leadsRes, calendarItemsRes] = await Promise.all([
         summaryPromise,
         totalsPromise,
         ledgerPromise,
+        leadsPromise,
+        calendarItemsPromise,
       ]);
 
       if (!mountedRef.current || !refreshSequencerRef.current.isLatest(seqId)) return;
@@ -329,6 +406,8 @@ export function usePerformanceData(
       setSummaries(rawSummaries);
       setScoreTotals((totalsRes.data as ScoreTotalLikeRow[]) || []);
       setLedgerEntries(pageRows);
+      setLeads(!leadsRes.error ? ((leadsRes.data as LeadScoreLikeRow[]) || []) : []);
+      setCalendarItems(!calendarItemsRes.error ? ((calendarItemsRes.data as CalendarItemLikeRow[]) || []) : []);
       setAccountabilityAvailable(true);
       setHasMoreLedger(hasMore);
       setStatus(rawSummaries.length === 0 && pageRows.length === 0 ? 'empty' : 'ok');
@@ -422,6 +501,8 @@ export function usePerformanceData(
     summaries,
     scoreTotals,
     ledgerEntries,
+    leads,
+    calendarItems,
     refresh,
     loadMoreLedger,
   };
