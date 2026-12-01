@@ -144,3 +144,10 @@
 *.stl                filter=lfs diff=lfs merge=lfs -text
 *.nc                 filter=lfs diff=lfs merge=lfs -text
 *.mat                filter=lfs diff=lfs merge=lfs -text
+
+# ---------------------------------------------------------------------------
+# Public Static Avatar Overrides (served directly by Vercel without Git LFS)
+# ---------------------------------------------------------------------------
+public/avatars/Akshay.jpg  !filter !diff !merge -text
+public/avatars/avani.jpg   !filter !diff !merge -text
+public/avatars/Sanchit.jpg !filter !diff !merge -text
