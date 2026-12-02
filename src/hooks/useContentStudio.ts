@@ -702,6 +702,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
           goal: next.goal,
           post_date: next.date,
           post_time: next.time,
+          due_date: next.dueDate || null,
           status: next.status,
           priority: next.priority,
           brief: next.brief,
@@ -717,7 +718,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         .select()
         .single();
 
-      if (createErr || !created) throw createErr;
+      if (createErr || !created) throw createErr || new Error('Item creation failed.');
 
       // Seed initial checklist specific to this content type
       const checksToInsert = getChecklistForType(created.content_type as ContentType).map((label, i) => ({
@@ -738,11 +739,13 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
       });
 
       next.id = created.id;
+      next.dueDate = (created as any).due_date ?? null;
+      next.originalDueDate = (created as any).original_due_date ?? null;
       setItems((v) => [...v, next]);
       return next;
     } catch (e) {
       console.error('Error creating item in Supabase:', e);
-      return null;
+      throw e;
     }
   };
 

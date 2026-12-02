@@ -13,6 +13,7 @@ import { PlannerView } from '@/views/PlannerView';
 import { LeadsView } from '@/views/LeadsView';
 import { PerformanceView } from '@/views/PerformanceView';
 import { DetailDrawer } from '@/views/DetailDrawer';
+import { AddItemDrawer } from '@/components/AddItemDrawer';
 import { usePerformanceData } from '@/hooks/usePerformanceData';
 import { useAccountability } from '@/hooks/useAccountability';
 import { useNotifications } from '@/hooks/useNotifications';
@@ -135,6 +136,9 @@ function ContentStudioApp() {
   }, [isSupabaseConfigured, canAccessLeads]);
 
   const [selectedId, setSelectedId] = useState<string | null>(routeItemId);
+  const [addItemModal, setAddItemModal] = useState<{ open: boolean; preset?: Partial<Item> }>({
+    open: false,
+  });
   const [month, setMonth] = useState(() => getLocalTodayDate().slice(0, 7));
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [filters, setFilters] = useState<FilterState>({
@@ -250,28 +254,36 @@ function ContentStudioApp() {
     }
   };
 
-  const openNew = async (preset?: Partial<Item>) => {
+  const openNew = (preset?: Partial<Item>) => {
+    if (!canWrite) return;
+    setAddItemModal({ open: true, preset });
+  };
+
+  const handleCreateItem = async (draft: Partial<Item>) => {
     if (!canWrite) return;
     if (isConnected) {
-      const created = await studio.createItem(preset);
-      if (created) {
-        setSelectedId(created.id);
-        navigate(`/items/${created.id}`);
-      } else {
-        setToast('Failed to create item.');
+      const created = await studio.createItem(draft);
+      if (!created) {
+        throw new Error('Failed to create item in database. Your inputs were preserved.');
       }
+      setAddItemModal({ open: false });
+      setSelectedId(created.id);
+      navigate(`/items/${created.id}`);
+      setToast(`Created "${created.title}".`);
     } else {
       const base = makeItem(
         `i${Date.now()}`,
-        `${month}-01`,
-        (preset?.type as ContentType) || 'Reel',
-        (preset?.pillar as Pillar) || 'Proof',
-        preset?.title || 'Untitled item'
+        draft.date || `${month}-01`,
+        (draft.type as ContentType) || 'Reel',
+        (draft.pillar as Pillar) || 'Proof',
+        draft.title || 'New item'
       );
-      const next = { ...base, ...preset, id: base.id };
+      const next: Item = { ...base, ...draft, id: base.id };
       setLocalItems((v) => [...v, next]);
+      setAddItemModal({ open: false });
       setSelectedId(next.id);
       navigate(`/items/${next.id}`);
+      setToast(`Created "${next.title}".`);
     }
   };
 
@@ -778,6 +790,15 @@ function ContentStudioApp() {
         <Route path="*" element={<Navigate to="/calendar" replace />} />
       </Routes>
       )}
+
+      <AddItemDrawer
+        open={addItemModal.open}
+        defaultMonth={month}
+        preset={addItemModal.preset}
+        teamMembers={studio.teamMembers}
+        onClose={() => setAddItemModal({ open: false })}
+        onCreate={handleCreateItem}
+      />
 
       {selected && (
         <DetailDrawer

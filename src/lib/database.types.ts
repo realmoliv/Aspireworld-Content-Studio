@@ -48,6 +48,8 @@ export interface Database {
           goal: string;
           post_date: string;
           post_time: string;
+          due_date: string | null;
+          original_due_date: string | null;
           status: string;
           priority: string;
           brief: string;
@@ -70,6 +72,8 @@ export interface Database {
           goal: string;
           post_date: string;
           post_time: string;
+          due_date?: string | null;
+          original_due_date?: string | null;
           status: string;
           priority: string;
           brief: string;
@@ -92,6 +96,8 @@ export interface Database {
           goal?: string;
           post_date?: string;
           post_time?: string;
+          due_date?: string | null;
+          original_due_date?: string | null;
           status?: string;
           priority?: string;
           brief?: string;
