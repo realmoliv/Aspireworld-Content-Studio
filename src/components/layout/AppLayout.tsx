@@ -3,6 +3,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { Button, Avatar } from '@/components/ui';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import type { Theme } from '@/hooks/useTheme';
+import type { NotificationRecord } from '@/lib/accountability';
 
 interface AppLayoutProps {
   children: React.ReactNode;
@@ -16,6 +17,15 @@ interface AppLayoutProps {
   theme?: Theme;
   onToggleTheme?: () => void;
   canAccessLeads?: boolean;
+  notifications?: {
+    items: NotificationRecord[];
+    unreadCount: number;
+    status: string;
+    errorMessage: string | null;
+    onMarkRead: (id: string) => Promise<any>;
+    onMarkAllRead: () => Promise<any>;
+    onOpenNotification: (n: NotificationRecord) => void;
+  };
 }
 
 export function AppLayout({
@@ -30,10 +40,12 @@ export function AppLayout({
   theme,
   onToggleTheme,
   canAccessLeads = false,
+  notifications,
 }: AppLayoutProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
 
   const baseNav = [
     ['/calendar', 'Month overview'],
@@ -210,6 +222,65 @@ export function AppLayout({
           <div className="top-actions">
             {onToggleTheme && theme && (
               <ThemeToggle theme={theme} onToggle={onToggleTheme} />
+            )}
+            {notifications && (
+              <div className="notif-wrap">
+                <button
+                  type="button"
+                  className="notif-bell-btn"
+                  aria-label="Notifications"
+                  aria-expanded={notifOpen}
+                  onClick={() => setNotifOpen((prev) => !prev)}
+                >
+                  <span>ALERTS</span>
+                  {notifications.unreadCount > 0 && (
+                    <span className="notif-count-badge">{notifications.unreadCount}</span>
+                  )}
+                </button>
+                {notifOpen && (
+                  <div className="notif-popover" role="region" aria-label="Notifications inbox">
+                    <div className="notif-popover-head">
+                      <strong>NOTIFICATIONS</strong>
+                      {notifications.unreadCount > 0 && (
+                        <button
+                          type="button"
+                          className="perf-link-btn"
+                          onClick={() => void notifications.onMarkAllRead()}
+                        >
+                          Mark all read
+                        </button>
+                      )}
+                    </div>
+                    {notifications.status === 'schema_missing' ||
+                    notifications.status === 'permission_denied' ||
+                    notifications.status === 'network' ? (
+                      <p className="perf-muted">{notifications.errorMessage}</p>
+                    ) : notifications.items.length === 0 ? (
+                      <p className="perf-muted">No notifications yet.</p>
+                    ) : (
+                      <div className="notif-list">
+                        {notifications.items.map((n) => (
+                          <button
+                            key={n.id}
+                            type="button"
+                            className={`notif-item ${!n.read ? 'is-unread' : ''}`}
+                            onClick={() => {
+                              setNotifOpen(false);
+                              notifications.onOpenNotification(n);
+                            }}
+                          >
+                            <div className="notif-item-head">
+                              <strong>{n.title}</strong>
+                              <small>{n.created_at.slice(0, 10)}</small>
+                            </div>
+                            <p>{n.message}</p>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
             <button className="search-button" aria-label="Search">
               SEARCH

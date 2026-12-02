@@ -43,6 +43,7 @@ export interface SummaryLikeRow {
   latest_delay_reason?: string | null;
   latest_revised_due_date?: string | null;
   post_date?: string | null;
+  created_at?: string | null;
 }
 
 export interface MemberLikeRow {
@@ -83,6 +84,7 @@ export interface CalendarItemLikeRow {
   assignee_id?: string | null;
   status: string;
   post_date?: string | null;
+  created_at?: string | null;
 }
 
 export interface LedgerEntryLikeRow {
@@ -95,7 +97,27 @@ export interface LedgerEntryLikeRow {
   point_delta: number;
   reason: string;
   source_event_type: string;
+  reversal_of_id?: string | null;
   created_at: string;
+}
+
+/** Collect IDs of ledger entries that already have a compensating reversal entry. */
+export function getReversedLedgerIds(entries: LedgerEntryLikeRow[]): Set<string> {
+  const reversedIds = new Set<string>();
+  for (const entry of entries) {
+    if (entry.entry_type === 'reversal' && entry.reversal_of_id) {
+      reversedIds.add(entry.reversal_of_id);
+    }
+  }
+  return reversedIds;
+}
+
+/** Check whether a ledger entry is eligible for admin reversal in the UI (DB RPC remains authoritative). */
+export function isLedgerEntryReversible(
+  entry: LedgerEntryLikeRow,
+  reversedIds: Set<string>
+): boolean {
+  return entry.entry_type !== 'reversal' && !reversedIds.has(entry.id);
 }
 
 export interface MemberScorecard {

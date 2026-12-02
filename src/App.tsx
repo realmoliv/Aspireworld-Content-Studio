@@ -13,7 +13,11 @@ import { PlannerView } from '@/views/PlannerView';
 import { LeadsView } from '@/views/LeadsView';
 import { PerformanceView } from '@/views/PerformanceView';
 import { DetailDrawer } from '@/views/DetailDrawer';
+import { AddItemDrawer } from '@/components/AddItemDrawer';
 import { usePerformanceData } from '@/hooks/usePerformanceData';
+import { useAccountability } from '@/hooks/useAccountability';
+import { useNotifications } from '@/hooks/useNotifications';
+import { parseNotificationRoute } from '@/lib/accountability';
 import { makeItem, pillars, getUserDesignation, getTeamMemberAvatar } from '@/constants';
 import { getLocalTodayDate } from '@/lib/leadValidation';
 import type { Item, Lead, Pillar, ContentType, FilterState, ReferenceItem } from '@/types';
@@ -65,6 +69,8 @@ function ContentStudioApp() {
     [isDemoMode, isAdmin, role, user?.id],
   );
   const performanceData = usePerformanceData(performanceViewerAuth, studio.teamMembers, canAccessStudio);
+  const accountability = useAccountability(performanceViewerAuth);
+  const notificationsState = useNotifications(user?.id ?? null, canAccessStudio);
 
   const [localItems, setLocalItems] = useState<Item[]>(() => {
     if (isSupabaseConfigured) return [];
@@ -130,6 +136,9 @@ function ContentStudioApp() {
   }, [isSupabaseConfigured, canAccessLeads]);
 
   const [selectedId, setSelectedId] = useState<string | null>(routeItemId);
+  const [addItemModal, setAddItemModal] = useState<{ open: boolean; preset?: Partial<Item> }>({
+    open: false,
+  });
   const [month, setMonth] = useState(() => getLocalTodayDate().slice(0, 7));
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [filters, setFilters] = useState<FilterState>({
@@ -245,28 +254,36 @@ function ContentStudioApp() {
     }
   };
 
-  const openNew = async (preset?: Partial<Item>) => {
+  const openNew = (preset?: Partial<Item>) => {
+    if (!canWrite) return;
+    setAddItemModal({ open: true, preset });
+  };
+
+  const handleCreateItem = async (draft: Partial<Item>) => {
     if (!canWrite) return;
     if (isConnected) {
-      const created = await studio.createItem(preset);
-      if (created) {
-        setSelectedId(created.id);
-        navigate(`/items/${created.id}`);
-      } else {
-        setToast('Failed to create item.');
+      const created = await studio.createItem(draft);
+      if (!created) {
+        throw new Error('Failed to create item in database. Your inputs were preserved.');
       }
+      setAddItemModal({ open: false });
+      setSelectedId(created.id);
+      navigate(`/items/${created.id}`);
+      setToast(`Created "${created.title}".`);
     } else {
       const base = makeItem(
         `i${Date.now()}`,
-        `${month}-01`,
-        (preset?.type as ContentType) || 'Reel',
-        (preset?.pillar as Pillar) || 'Proof',
-        preset?.title || 'Untitled item'
+        draft.date || `${month}-01`,
+        (draft.type as ContentType) || 'Reel',
+        (draft.pillar as Pillar) || 'Proof',
+        draft.title || 'New item'
       );
-      const next = { ...base, ...preset, id: base.id };
+      const next: Item = { ...base, ...draft, id: base.id };
       setLocalItems((v) => [...v, next]);
+      setAddItemModal({ open: false });
       setSelectedId(next.id);
       navigate(`/items/${next.id}`);
+      setToast(`Created "${next.title}".`);
     }
   };
 
@@ -506,6 +523,21 @@ function ContentStudioApp() {
       theme={theme}
       onToggleTheme={toggleTheme}
       canAccessLeads={canAccessLeads}
+      notifications={{
+        items: notificationsState.notifications,
+        unreadCount: notificationsState.unreadCount,
+        status: notificationsState.status,
+        errorMessage: notificationsState.errorMessage,
+        onMarkRead: notificationsState.markAsRead,
+        onMarkAllRead: notificationsState.markAllRead,
+        onOpenNotification: (n) => {
+          if (!n.read) void notificationsState.markAsRead(n.id);
+          const target = parseNotificationRoute(n.action_url, n.entity_type, n.entity_id);
+          if (target) {
+            navigate(target);
+          }
+        },
+      }}
     >
       {isConnected && !studio.isLoaded ? (
         <div
@@ -723,6 +755,32 @@ function ContentStudioApp() {
                 data={performanceData}
                 viewerAuth={performanceViewerAuth}
                 onOpenItem={handleOpenItem}
+                setToast={setToast}
+                adminActions={{
+                  isSubmitting: accountability.isSubmitting,
+                  onScanOverdue: async () => {
+                    const res = await accountability.runOverdueScan();
+                    if (res.ok && isConnected) {
+                      await studio.refreshItems();
+                      await performanceData.refresh();
+                    }
+                    return res;
+                  },
+                  onAdjustScore: async (input) => {
+                    const res = await accountability.adjustScore(input);
+                    if (res.ok && isConnected) {
+                      await performanceData.refresh();
+                    }
+                    return res;
+                  },
+                  onReverseEntry: async (input) => {
+                    const res = await accountability.reverseScoreEntry(input);
+                    if (res.ok && isConnected) {
+                      await performanceData.refresh();
+                    }
+                    return res;
+                  },
+                }}
               />
             ) : (
               <Navigate to="/calendar" replace />
@@ -732,6 +790,15 @@ function ContentStudioApp() {
         <Route path="*" element={<Navigate to="/calendar" replace />} />
       </Routes>
       )}
+
+      <AddItemDrawer
+        open={addItemModal.open}
+        defaultMonth={month}
+        preset={addItemModal.preset}
+        teamMembers={studio.teamMembers}
+        onClose={() => setAddItemModal({ open: false })}
+        onCreate={handleCreateItem}
+      />
 
       {selected && (
         <DetailDrawer
@@ -749,6 +816,44 @@ function ContentStudioApp() {
           canComment={canComment}
           isAdmin={isAdmin}
           canDelete={canDelete}
+          viewerRole={performanceViewerAuth}
+          accountability={{
+            historyState: accountability.historyByItem[selected.id],
+            isSubmitting: accountability.isSubmitting,
+            onLoadHistory: accountability.loadItemDelayHistory,
+            onSubmitRevision: async (input) => {
+              const res = await accountability.submitDelayRevision(input);
+              if (res.ok) {
+                if (!isConnected) {
+                  setLocalItems((prev) =>
+                    prev.map((it) =>
+                      it.id === input.itemId
+                        ? { ...it, dueDate: input.revisedDueDate, isOverdue: false, needsDelayExplanation: false }
+                        : it
+                    )
+                  );
+                } else {
+                  await studio.refreshItems();
+                  await performanceData.refresh();
+                }
+              }
+              return res;
+            },
+            onExcuseDelay: async (input) => {
+              const res = await accountability.excuseDelay(input);
+              if (res.ok) {
+                if (!isConnected) {
+                  setLocalItems((prev) =>
+                    prev.map((it) => (it.id === input.itemId ? { ...it, isExcused: true } : it))
+                  );
+                } else {
+                  await studio.refreshItems();
+                  await performanceData.refresh();
+                }
+              }
+              return res;
+            },
+          }}
           onUploadAsset={async (file, version) => {
             if (!canWrite) {
               throw new Error('Unauthorized: write permission required.');

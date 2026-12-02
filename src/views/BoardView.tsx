@@ -1,6 +1,7 @@
 import type { Item, Status } from '@/types';
 import { SectionTitle, Pill } from '@/components/ui';
 import { statuses, slug, missing } from '@/constants';
+import { getItemDelayBadge } from '@/lib/accountability';
 
 interface BoardViewProps {
   items: Item[];
@@ -58,6 +59,14 @@ export function BoardView({ items, onOpen, onStatus, canWrite = false }: BoardVi
                     <strong>{item.title}</strong>
                     <div>
                       <Pill>{item.pillar}</Pill>
+                      {(() => {
+                        const delayBadge = getItemDelayBadge(item);
+                        return delayBadge ? (
+                          <span className={`delay-indicator-badge delay-indicator-${delayBadge.toLowerCase()}`}>
+                            {delayBadge}
+                          </span>
+                        ) : null;
+                      })()}
                       {missing(item) && <i className="missing-dot" />}
                     </div>
                   </button>

@@ -16,6 +16,8 @@ import {
   computeLeadManagementScore,
   computeStrategistCalendarScore,
   computeTeamOverview,
+  getReversedLedgerIds,
+  isLedgerEntryReversible,
   buildHistoricalPerformance,
 } from '../../src/lib/performance.ts';
 
@@ -353,4 +355,21 @@ test('role-aware scorecards credit lead creator/assigner/updater rather than pas
   assert.equal(editorCards[0].strategistScore, null);
   assert.equal(editorCards[0].totalScore, null);
   assert.equal(editorCards[1].totalScore, 10);
+});
+
+test('getReversedLedgerIds and isLedgerEntryReversible disable already-reversed originals and reversal rows', () => {
+  const entries = [
+    { id: 'e1', event_id: 'delay:1', member_id: 'u-avani', item_id: 'i1', delay_event_id: 'd1', entry_type: 'penalty', point_delta: -10, reason: 'Overdue', source_event_type: 'overdue_task', reversal_of_id: null, created_at: '2026-11-10T10:00:00Z' },
+    { id: 'e2', event_id: 'reversal:e1', member_id: 'u-avani', item_id: 'i1', delay_event_id: 'd1', entry_type: 'reversal', point_delta: 10, reason: 'Excused', source_event_type: 'delay_excused', reversal_of_id: 'e1', created_at: '2026-11-11T10:00:00Z' },
+    { id: 'e3', event_id: 'manual:1', member_id: 'u-avani', item_id: null, delay_event_id: null, entry_type: 'reward', point_delta: 5, reason: 'Bonus', source_event_type: 'admin_adjustment', reversal_of_id: null, created_at: '2026-11-12T10:00:00Z' },
+  ];
+
+  const reversedIds = getReversedLedgerIds(entries);
+  assert.equal(reversedIds.has('e1'), true);
+  assert.equal(isLedgerEntryReversible(entries[0], reversedIds), false); // already reversed
+  assert.equal(isLedgerEntryReversible(entries[1], reversedIds), false); // reversal itself
+  assert.equal(isLedgerEntryReversible(entries[2], reversedIds), true);  // eligible
+
+  const hookSrc = fs.readFileSync(new URL('../../src/hooks/usePerformanceData.ts', import.meta.url), 'utf8');
+  assert.match(hookSrc, /reversal_of_id/);
 });

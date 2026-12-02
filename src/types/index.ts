@@ -95,6 +95,14 @@ export type Item = {
   checklist: ChecklistItem[];
   comments: CommentItem[];
   verifyDate?: boolean;
+  dueDate?: string | null;
+  originalDueDate?: string | null;
+  isOverdue?: boolean;
+  isExcused?: boolean;
+  delayEventCount?: number;
+  revisionCount?: number;
+  needsDelayExplanation?: boolean;
+  latestDelayReason?: string | null;
 };
 
 export type LeadStatus =
