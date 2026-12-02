@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Avatar, Button, Pill, SectionTitle } from '@/components/ui';
+import { Avatar, Button, Field, Input, Pill, SectionTitle, Select } from '@/components/ui';
 import { getTeamMemberAvatar, getUserDesignation } from '@/constants';
 import {
   buildHistoricalPerformance,
@@ -9,15 +9,34 @@ import {
   isDateInPeriod,
   isSummaryInPeriod,
   toKolkataDate,
+  type LedgerEntryLikeRow,
   type PerformancePeriod,
   type PerformanceViewerAuth,
 } from '@/lib/performance';
+import { validateAdminReason, validateScoreAdjustmentInput } from '@/lib/accountability';
 import type { UsePerformanceDataResult } from '@/hooks/usePerformanceData';
+import type { AccountabilityActionResult } from '@/hooks/useAccountability';
 
 interface PerformanceViewProps {
   data: UsePerformanceDataResult;
   viewerAuth: PerformanceViewerAuth;
   onOpenItem: (itemId: string) => void;
+  setToast?: (msg: string) => void;
+  adminActions?: {
+    isSubmitting: boolean;
+    onScanOverdue: () => Promise<AccountabilityActionResult>;
+    onAdjustScore: (input: {
+      memberId: string;
+      pointDelta: number;
+      reason: string;
+      itemId?: string | null;
+      idempotencyKey: string;
+    }) => Promise<AccountabilityActionResult>;
+    onReverseEntry: (input: {
+      ledgerId: string;
+      reason: string;
+    }) => Promise<AccountabilityActionResult>;
+  };
 }
 
 const PERIOD_LABELS: Array<{ id: PerformancePeriod; label: string }> = [
@@ -26,9 +45,28 @@ const PERIOD_LABELS: Array<{ id: PerformancePeriod; label: string }> = [
   { id: 'last_30_days', label: 'LAST 30 DAYS' },
 ];
 
-export function PerformanceView({ data, viewerAuth, onOpenItem }: PerformanceViewProps) {
+function createIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `adj-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function PerformanceView({ data, viewerAuth, onOpenItem, setToast, adminActions }: PerformanceViewProps) {
   const [period, setPeriod] = useState<PerformancePeriod>('all');
   const [selectedMemberId, setSelectedMemberId] = useState<string>('ALL');
+  const [scanConfirmOpen, setScanConfirmOpen] = useState(false);
+  const [adjustModalOpen, setAdjustModalOpen] = useState(false);
+  const [adjustIdempotencyKey, setAdjustIdempotencyKey] = useState('');
+  const [adjustMemberId, setAdjustMemberId] = useState('');
+  const [adjustDelta, setAdjustDelta] = useState('5');
+  const [adjustItemId, setAdjustItemId] = useState('');
+  const [adjustReason, setAdjustReason] = useState('');
+  const [adjustConfirmStep, setAdjustConfirmStep] = useState(false);
+  const [adjustError, setAdjustError] = useState<string | null>(null);
+  const [reverseTarget, setReverseTarget] = useState<LedgerEntryLikeRow | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
+  const [reverseError, setReverseError] = useState<string | null>(null);
 
   const filteredSummaries = useMemo(() => {
     if (period === 'all') return data.summaries;
@@ -106,6 +144,16 @@ export function PerformanceView({ data, viewerAuth, onOpenItem }: PerformanceVie
 
   const canSeeLedger =
     !viewerAuth.isReviewer && (viewerAuth.isDemoMode || viewerAuth.isAdmin || viewerAuth.isEditor);
+  const canUseAdminControls = Boolean(adminActions && (viewerAuth.isAdmin || viewerAuth.isDemoMode));
+  const reversedLedgerIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const e of data.ledgerEntries) {
+      if (e.entry_type === 'reversal' && (e as any).reversal_of_id) {
+        ids.add((e as any).reversal_of_id);
+      }
+    }
+    return ids;
+  }, [data.ledgerEntries]);
 
   return (
     <div className="perf-page">
@@ -137,6 +185,33 @@ export function PerformanceView({ data, viewerAuth, onOpenItem }: PerformanceVie
             >
               {data.isFetching ? 'REFRESHING...' : 'REFRESH'}
             </Button>
+            {canUseAdminControls && (
+              <>
+                <Button
+                  variant="secondary"
+                  disabled={adminActions?.isSubmitting}
+                  onClick={() => setScanConfirmOpen(true)}
+                >
+                  SCAN OVERDUE ITEMS
+                </Button>
+                <Button
+                  variant="primary"
+                  disabled={adminActions?.isSubmitting}
+                  onClick={() => {
+                    setAdjustIdempotencyKey(createIdempotencyKey());
+                    setAdjustMemberId(data.members[0]?.id || '');
+                    setAdjustDelta('5');
+                    setAdjustItemId('');
+                    setAdjustReason('');
+                    setAdjustConfirmStep(false);
+                    setAdjustError(null);
+                    setAdjustModalOpen(true);
+                  }}
+                >
+                  ADJUST SCORE
+                </Button>
+              </>
+            )}
           </div>
         }
       />
@@ -453,11 +528,14 @@ export function PerformanceView({ data, viewerAuth, onOpenItem }: PerformanceVie
                       <th>POINTS</th>
                       <th>REASON</th>
                       <th>ITEM</th>
+                      {canUseAdminControls && <th>ADMIN</th>}
                     </tr>
                   </thead>
                   <tbody>
                     {filteredLedger.map((entry) => {
                       const itemTitle = entry.item_id ? itemTitleById.get(entry.item_id) : null;
+                      const isReversible =
+                        entry.entry_type !== 'reversal' && !reversedLedgerIds.has(entry.id);
                       return (
                         <tr key={entry.id}>
                           <td>{toKolkataDate(entry.created_at) || entry.created_at.slice(0, 10)}</td>
@@ -480,6 +558,25 @@ export function PerformanceView({ data, viewerAuth, onOpenItem }: PerformanceVie
                               '—'
                             )}
                           </td>
+                          {canUseAdminControls && (
+                            <td>
+                              {isReversible ? (
+                                <Button
+                                  variant="secondary"
+                                  disabled={adminActions?.isSubmitting}
+                                  onClick={() => {
+                                    setReverseTarget(entry);
+                                    setReverseReason('');
+                                    setReverseError(null);
+                                  }}
+                                >
+                                  REVERSE
+                                </Button>
+                              ) : (
+                                <span className="perf-muted">—</span>
+                              )}
+                            </td>
+                          )}
                         </tr>
                       );
                     })}
@@ -500,6 +597,268 @@ export function PerformanceView({ data, viewerAuth, onOpenItem }: PerformanceVie
             </>
           )}
         </section>
+      )}
+
+      {/* Admin Scan Overdue Confirmation Modal */}
+      {scanConfirmOpen && canUseAdminControls && (
+        <div className="modal-backdrop" onClick={() => setScanConfirmOpen(false)}>
+          <div className="modal-content lead-popup-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <div>
+                <span className="eyebrow">ADMIN ACTION</span>
+                <h3>SCAN OVERDUE ITEMS?</h3>
+              </div>
+            </div>
+            <div className="modal-body">
+              <p className="poka-yoke-text">
+                This will scan active past-due items, record delay events, and may apply score penalties
+                per the active penalty policy.
+              </p>
+            </div>
+            <div className="modal-foot">
+              <Button type="button" onClick={() => setScanConfirmOpen(false)}>
+                CANCEL
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                disabled={adminActions?.isSubmitting}
+                onClick={async () => {
+                  if (!adminActions) return;
+                  const res = await adminActions.onScanOverdue();
+                  setScanConfirmOpen(false);
+                  if (setToast) setToast(res.message);
+                }}
+              >
+                {adminActions?.isSubmitting ? 'SCANNING...' : 'CONFIRM SCAN'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Score Adjustment Modal (with idempotency key + confirmation step) */}
+      {adjustModalOpen && canUseAdminControls && (
+        <div className="modal-backdrop" onClick={() => setAdjustModalOpen(false)}>
+          <div className="modal-content lead-popup-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <div>
+                <span className="eyebrow">ADMIN SCORE CORRECTION</span>
+                <h3>{adjustConfirmStep ? 'CONFIRM SCORE ADJUSTMENT' : 'ADJUST MEMBER SCORE'}</h3>
+              </div>
+            </div>
+            <div className="modal-body">
+              {!adjustConfirmStep ? (
+                <>
+                  <Field label="TEAM MEMBER" required>
+                    <Select
+                      value={adjustMemberId}
+                      onChange={(e) => {
+                        setAdjustMemberId(e.target.value);
+                        setAdjustError(null);
+                      }}
+                    >
+                      <option value="">Select member...</option>
+                      {data.members.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.full_name}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <Field label="POINT DELTA (NON-ZERO INTEGER)" required>
+                    <Input
+                      type="number"
+                      value={adjustDelta}
+                      onChange={(e) => {
+                        setAdjustDelta(e.target.value);
+                        setAdjustError(null);
+                      }}
+                    />
+                  </Field>
+                  <Field label="RELATED ITEM (OPTIONAL)">
+                    <Select
+                      value={adjustItemId}
+                      onChange={(e) => setAdjustItemId(e.target.value)}
+                    >
+                      <option value="">None</option>
+                      {data.summaries.map((s) => (
+                        <option key={s.item_id} value={s.item_id}>
+                          {s.title}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <Field label="REASON (MIN 3 CHARACTERS)" required>
+                    <Input
+                      value={adjustReason}
+                      placeholder="Explain why this score adjustment is being recorded..."
+                      onChange={(e) => {
+                        setAdjustReason(e.target.value);
+                        setAdjustError(null);
+                      }}
+                    />
+                  </Field>
+                </>
+              ) : (
+                <div className="admin-confirm-summary">
+                  <p>
+                    <strong>Member:</strong> {memberNameById.get(adjustMemberId) || adjustMemberId}
+                  </p>
+                  <p>
+                    <strong>Item:</strong>{' '}
+                    {adjustItemId ? itemTitleById.get(adjustItemId) || adjustItemId : 'None'}
+                  </p>
+                  <p>
+                    <strong>Points:</strong>{' '}
+                    {Number(adjustDelta) > 0 ? `+${Number(adjustDelta)}` : Number(adjustDelta)}
+                  </p>
+                  <p>
+                    <strong>Reason:</strong> {adjustReason.trim()}
+                  </p>
+                </div>
+              )}
+              {adjustError && <div className="field-error-msg">{adjustError}</div>}
+            </div>
+            <div className="modal-foot">
+              <Button
+                type="button"
+                onClick={() => {
+                  if (adjustConfirmStep) {
+                    setAdjustConfirmStep(false);
+                  } else {
+                    setAdjustModalOpen(false);
+                  }
+                }}
+              >
+                {adjustConfirmStep ? 'BACK' : 'CANCEL'}
+              </Button>
+              {!adjustConfirmStep ? (
+                <Button
+                  type="button"
+                  variant="primary"
+                  onClick={() => {
+                    const parsed = Number(adjustDelta);
+                    const check = validateScoreAdjustmentInput({
+                      memberId: adjustMemberId,
+                      pointDelta: parsed,
+                      reason: adjustReason,
+                    });
+                    if (!check.valid) {
+                      setAdjustError(
+                        check.errors.memberId || check.errors.pointDelta || check.errors.reason || 'Invalid input.'
+                      );
+                      return;
+                    }
+                    setAdjustError(null);
+                    setAdjustConfirmStep(true);
+                  }}
+                >
+                  REVIEW ADJUSTMENT
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="primary"
+                  disabled={adminActions?.isSubmitting}
+                  onClick={async () => {
+                    if (!adminActions) return;
+                    const res = await adminActions.onAdjustScore({
+                      memberId: adjustMemberId,
+                      pointDelta: Number(adjustDelta),
+                      reason: adjustReason,
+                      itemId: adjustItemId || null,
+                      idempotencyKey: adjustIdempotencyKey,
+                    });
+                    if (!res.ok) {
+                      setAdjustError(res.message);
+                      return;
+                    }
+                    setAdjustModalOpen(false);
+                    if (setToast) setToast(res.message);
+                  }}
+                >
+                  {adminActions?.isSubmitting ? 'SAVING...' : 'CONFIRM ADJUSTMENT'}
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Ledger Reversal Confirmation Modal */}
+      {reverseTarget && canUseAdminControls && (
+        <div className="modal-backdrop" onClick={() => setReverseTarget(null)}>
+          <div className="modal-content lead-popup-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <div>
+                <span className="eyebrow">ADMIN SCORE REVERSAL</span>
+                <h3>REVERSE LEDGER ENTRY</h3>
+              </div>
+            </div>
+            <div className="modal-body">
+              <div className="admin-confirm-summary">
+                <p>
+                  <strong>Member:</strong> {memberNameById.get(reverseTarget.member_id) || reverseTarget.member_id}
+                </p>
+                <p>
+                  <strong>Item:</strong>{' '}
+                  {reverseTarget.item_id
+                    ? itemTitleById.get(reverseTarget.item_id) || reverseTarget.item_id
+                    : 'None'}
+                </p>
+                <p>
+                  <strong>Reversal Points:</strong>{' '}
+                  {-reverseTarget.point_delta > 0
+                    ? `+${-reverseTarget.point_delta}`
+                    : -reverseTarget.point_delta}
+                </p>
+                <p>
+                  <strong>Original Reason:</strong> {reverseTarget.reason}
+                </p>
+              </div>
+              <Field label="REVERSAL REASON (MIN 3 CHARACTERS)" required>
+                <Input
+                  value={reverseReason}
+                  placeholder="Explain why this entry is being reversed..."
+                  onChange={(e) => {
+                    setReverseReason(e.target.value);
+                    setReverseError(null);
+                  }}
+                />
+              </Field>
+              {reverseError && <div className="field-error-msg">{reverseError}</div>}
+            </div>
+            <div className="modal-foot">
+              <Button type="button" onClick={() => setReverseTarget(null)}>
+                CANCEL
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                disabled={
+                  Boolean(validateAdminReason(reverseReason, 'Reversal reason')) ||
+                  adminActions?.isSubmitting
+                }
+                onClick={async () => {
+                  if (!adminActions) return;
+                  const res = await adminActions.onReverseEntry({
+                    ledgerId: reverseTarget.id,
+                    reason: reverseReason,
+                  });
+                  if (!res.ok) {
+                    setReverseError(res.message);
+                    return;
+                  }
+                  setReverseTarget(null);
+                  if (setToast) setToast(res.message);
+                }}
+              >
+                {adminActions?.isSubmitting ? 'REVERSING...' : 'CONFIRM REVERSAL'}
+              </Button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

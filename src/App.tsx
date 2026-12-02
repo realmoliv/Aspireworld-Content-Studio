@@ -511,6 +511,21 @@ function ContentStudioApp() {
       theme={theme}
       onToggleTheme={toggleTheme}
       canAccessLeads={canAccessLeads}
+      notifications={{
+        items: notificationsState.notifications,
+        unreadCount: notificationsState.unreadCount,
+        status: notificationsState.status,
+        errorMessage: notificationsState.errorMessage,
+        onMarkRead: notificationsState.markAsRead,
+        onMarkAllRead: notificationsState.markAllRead,
+        onOpenNotification: (n) => {
+          if (!n.read) void notificationsState.markAsRead(n.id);
+          const target = parseNotificationRoute(n.action_url, n.entity_type, n.entity_id);
+          if (target) {
+            navigate(target);
+          }
+        },
+      }}
     >
       {isConnected && !studio.isLoaded ? (
         <div
@@ -728,6 +743,32 @@ function ContentStudioApp() {
                 data={performanceData}
                 viewerAuth={performanceViewerAuth}
                 onOpenItem={handleOpenItem}
+                setToast={setToast}
+                adminActions={{
+                  isSubmitting: accountability.isSubmitting,
+                  onScanOverdue: async () => {
+                    const res = await accountability.runOverdueScan();
+                    if (res.ok && isConnected) {
+                      await studio.refreshItems();
+                      await performanceData.refresh();
+                    }
+                    return res;
+                  },
+                  onAdjustScore: async (input) => {
+                    const res = await accountability.adjustScore(input);
+                    if (res.ok && isConnected) {
+                      await performanceData.refresh();
+                    }
+                    return res;
+                  },
+                  onReverseEntry: async (input) => {
+                    const res = await accountability.reverseScoreEntry(input);
+                    if (res.ok && isConnected) {
+                      await performanceData.refresh();
+                    }
+                    return res;
+                  },
+                }}
               />
             ) : (
               <Navigate to="/calendar" replace />
