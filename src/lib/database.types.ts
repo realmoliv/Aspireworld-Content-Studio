@@ -399,6 +399,71 @@ export interface Database {
         Update: never;
         Relationships: [];
       };
+      item_delay_events: {
+        Row: {
+          id: string;
+          item_id: string;
+          member_id: string | null;
+          original_due_date: string;
+          effective_due_date: string;
+          event_type: 'overdue_initial' | 'overdue_revised';
+          detected_at: string;
+        };
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
+      item_delay_revisions: {
+        Row: {
+          id: string;
+          item_id: string;
+          delay_event_id: string | null;
+          submitted_by: string;
+          previous_due_date: string;
+          revised_due_date: string;
+          original_due_date: string;
+          reason: string;
+          created_at: string;
+        };
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
+      item_delay_excuses: {
+        Row: {
+          id: string;
+          delay_event_id: string;
+          excused_by: string;
+          reason: string;
+          reversal_ledger_id: string | null;
+          created_at: string;
+        };
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
+      notifications: {
+        Row: {
+          id: string;
+          user_id: string;
+          change_event_id: string | null;
+          title: string;
+          message: string;
+          event_type: string;
+          entity_type: string;
+          entity_id: string;
+          action_url: string | null;
+          read: boolean;
+          read_at: string | null;
+          created_at: string;
+        };
+        Insert: never;
+        Update: {
+          read?: boolean;
+          read_at?: string | null;
+        };
+        Relationships: [];
+      };
     };
     Views: {
       item_accountability_summary: {
@@ -438,7 +503,48 @@ export interface Database {
       };
     };
     Functions: {
-      [_ in never]: never;
+      record_overdue_events: {
+        Args: { p_as_of_date?: string | null };
+        Returns: Array<{
+          delay_event_id: string;
+          item_id: string;
+          member_id: string | null;
+          points_applied: number | null;
+          ledger_entry_id: string | null;
+        }>;
+      };
+      submit_item_delay_revision: {
+        Args: {
+          p_item_id: string;
+          p_reason: string;
+          p_revised_due_date: string;
+        };
+        Returns: string;
+      };
+      excuse_item_delay: {
+        Args: {
+          p_delay_event_id: string;
+          p_reason: string;
+        };
+        Returns: string;
+      };
+      admin_reverse_score_entry: {
+        Args: {
+          p_ledger_id: string;
+          p_reason: string;
+        };
+        Returns: string;
+      };
+      admin_adjust_score: {
+        Args: {
+          p_member_id: string;
+          p_point_delta: number;
+          p_reason: string;
+          p_item_id?: string | null;
+          p_idempotency_key?: string | null;
+        };
+        Returns: string;
+      };
     };
     Enums: {
       [_ in never]: never;
