@@ -43,6 +43,7 @@ export interface SummaryLikeRow {
   latest_delay_reason?: string | null;
   latest_revised_due_date?: string | null;
   post_date?: string | null;
+  created_at?: string | null;
 }
 
 export interface MemberLikeRow {
@@ -83,6 +84,7 @@ export interface CalendarItemLikeRow {
   assignee_id?: string | null;
   status: string;
   post_date?: string | null;
+  created_at?: string | null;
 }
 
 export interface LedgerEntryLikeRow {

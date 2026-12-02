@@ -58,6 +58,9 @@ const DEMO_SUMMARIES: SummaryLikeRow[] = [
     revision_count: 0,
     is_excused: false,
     needs_delay_explanation: false,
+    latest_detected_at: null,
+    post_date: '2026-12-10',
+    created_at: '2026-11-29T08:30:00Z',
   },
   {
     item_id: 'demo-2',
@@ -76,6 +79,8 @@ const DEMO_SUMMARIES: SummaryLikeRow[] = [
     needs_delay_explanation: false,
     latest_delay_reason: 'Color grade feedback from client',
     latest_revised_due_date: '2026-11-24',
+    post_date: '2026-11-24',
+    created_at: '2026-11-15T10:00:00Z',
   },
   {
     item_id: 'demo-3',
@@ -92,6 +97,8 @@ const DEMO_SUMMARIES: SummaryLikeRow[] = [
     is_excused: false,
     needs_delay_explanation: true,
     latest_detected_at: '2026-11-27T00:05:00Z',
+    post_date: '2026-11-26',
+    created_at: '2026-11-18T11:00:00Z',
   },
   {
     item_id: 'demo-4',
@@ -107,6 +114,9 @@ const DEMO_SUMMARIES: SummaryLikeRow[] = [
     revision_count: 0,
     is_excused: false,
     needs_delay_explanation: false,
+    latest_detected_at: null,
+    post_date: '2026-12-10',
+    created_at: '2026-11-29T08:30:00Z',
   },
 ];
 
@@ -307,11 +317,9 @@ export function usePerformanceData(
             .select('id, owner_id, status, follow_up, lead_date, created_at, activity_log')
         : Promise.resolve({ data: [] as LeadScoreLikeRow[], error: null });
 
-      const calendarItemsPromise = canQueryScores
-        ? supabase
-            .from('items')
-            .select('id, created_by, assignee_id, status, post_date')
-        : Promise.resolve({ data: [] as CalendarItemLikeRow[], error: null });
+      const calendarItemsPromise = supabase
+        .from('items')
+        .select('id, created_by, assignee_id, status, post_date, created_at');
 
       const [summaryRes, totalsRes, ledgerRes, leadsRes, calendarItemsRes] = await Promise.all([
         summaryPromise,
@@ -338,7 +346,7 @@ export function usePerformanceData(
         if (errKind === 'schema_missing') {
           const itemsRes = await supabase
             .from('items')
-            .select('id, title, status, assignee_id, post_date');
+            .select('id, title, status, assignee_id, post_date, created_at');
           if (!mountedRef.current || !refreshSequencerRef.current.isLatest(seqId)) return;
 
           if (itemsRes.error) {
@@ -356,6 +364,7 @@ export function usePerformanceData(
             status: i.status,
             assignee_id: i.assignee_id,
             post_date: i.post_date,
+            created_at: i.created_at ?? null,
           }));
           setMembers(mappedMembers);
           setSummaries(partialRows);
@@ -396,7 +405,20 @@ export function usePerformanceData(
         return;
       }
 
-      const rawSummaries = (summaryRes.data as SummaryLikeRow[]) || [];
+      const calendarItemRows = !calendarItemsRes.error
+        ? ((calendarItemsRes.data as CalendarItemLikeRow[]) || [])
+        : [];
+      const itemMetaById = new Map(calendarItemRows.map((it) => [it.id, it]));
+      const rawSummaries = ((summaryRes.data as SummaryLikeRow[]) || []).map((row) => {
+        const meta = itemMetaById.get(row.item_id);
+        return meta
+          ? {
+              ...row,
+              created_at: row.created_at ?? meta.created_at ?? null,
+              post_date: row.post_date ?? meta.post_date ?? null,
+            }
+          : row;
+      });
       const rawLedger = (ledgerRes.data as LedgerEntryLikeRow[]) || [];
       const hasMore = rawLedger.length > LEDGER_PAGE_SIZE;
       const pageRows = hasMore ? rawLedger.slice(0, LEDGER_PAGE_SIZE) : rawLedger;
@@ -407,7 +429,7 @@ export function usePerformanceData(
       setScoreTotals((totalsRes.data as ScoreTotalLikeRow[]) || []);
       setLedgerEntries(pageRows);
       setLeads(!leadsRes.error ? ((leadsRes.data as LeadScoreLikeRow[]) || []) : []);
-      setCalendarItems(!calendarItemsRes.error ? ((calendarItemsRes.data as CalendarItemLikeRow[]) || []) : []);
+      setCalendarItems(canQueryScores ? calendarItemRows : []);
       setAccountabilityAvailable(true);
       setHasMoreLedger(hasMore);
       setStatus(rawSummaries.length === 0 && pageRows.length === 0 ? 'empty' : 'ok');
