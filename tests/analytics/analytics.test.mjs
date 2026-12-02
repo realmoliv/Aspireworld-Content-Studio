@@ -315,8 +315,6 @@ test('partial-schema degrades cleanly to partial_data (never 0) and Demo Mode / 
   assert.equal(partialWorkload.historicalWorkload.value, null);
 
   const hookSrc = fs.readFileSync(new URL('../../src/hooks/usePerformanceData.ts', import.meta.url), 'utf8');
-  const perfViewSrc = fs.readFileSync(new URL('../../src/views/PerformanceView.tsx', import.meta.url), 'utf8');
   assert.match(hookSrc, /created_at:\s*'2026-11-15T10:00:00Z'/);
   assert.match(hookSrc, /select\('id, created_by, assignee_id, status, post_date, created_at'\)/);
-  assert.doesNotMatch(perfViewSrc, /PerformanceAnalyticsSection/);
 });

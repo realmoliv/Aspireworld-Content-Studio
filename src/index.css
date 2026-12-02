@@ -5008,6 +5008,276 @@ td .input:focus {
   cursor: not-allowed;
 }
 
+.g4-analytics {
+  margin-top: 22px;
+}
+
+.g4-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.g4-custom-range {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.g4-custom-field {
+  min-width: 180px;
+  flex: 1 1 180px;
+  max-width: 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.g4-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.g4-metric-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.g4-metric-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.g4-metric-val {
+  font: 1.55rem/1 "Bebas Neue", sans-serif;
+  letter-spacing: 0.03em;
+  color: var(--white);
+}
+
+.g4-metric-val.is-unavailable {
+  font: 700 0.85rem/1.2 "Barlow Condensed", sans-serif;
+  letter-spacing: 0.06em;
+  color: var(--grey);
+}
+
+.g4-metric-detail {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--grey);
+}
+
+.g4-state-badge {
+  display: inline-block;
+  padding: 2px 5px;
+  border: 1px solid var(--line);
+  font: 700 0.58rem/1 "Barlow Condensed", sans-serif;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.g4-state-badge.tone-warn {
+  border-color: #fbbf24;
+  color: #fbbf24;
+}
+
+[data-theme="light"] .g4-state-badge.tone-warn {
+  border-color: #b45309;
+  color: #b45309;
+}
+
+.g4-state-badge.tone-muted {
+  color: var(--grey);
+}
+
+.g4-charts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+.g4-panel {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  padding: 14px;
+  min-width: 0;
+}
+
+.g4-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.g4-panel-head h3 {
+  margin: 2px 0 0;
+  font: 1.35rem/1 "Bebas Neue", sans-serif;
+  letter-spacing: 0.04em;
+}
+
+.g4-legend {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font: 600 0.65rem "Barlow Condensed", sans-serif;
+  letter-spacing: 0.08em;
+  color: var(--grey);
+}
+
+.g4-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.g4-swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+}
+
+.g4-swatch.is-created {
+  background: var(--grey);
+}
+
+.g4-swatch.is-completed {
+  background: var(--white);
+}
+
+.g4-svg-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.g4-svg-chart {
+  width: 100%;
+  height: auto;
+  min-height: 160px;
+  display: block;
+}
+
+.g4-bar-created {
+  fill: var(--grey);
+  opacity: 0.55;
+}
+
+.g4-bar-completed {
+  fill: var(--white);
+}
+
+.g4-bar-warn {
+  fill: var(--red);
+}
+
+.g4-svg-val {
+  fill: var(--white);
+  font-size: 10px;
+  font-family: var(--font-mono, monospace);
+}
+
+.g4-svg-label {
+  fill: var(--grey);
+  font-size: 9px;
+  font-family: "Barlow Condensed", sans-serif;
+  letter-spacing: 0.06em;
+}
+
+.g4-svg-axis {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+
+.g4-subgrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.g4-subcard {
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.g4-member-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 140px;
+}
+
+.g4-sub {
+  display: block;
+  font-size: 11px;
+  color: var(--grey);
+}
+
+.g4-share-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 105px;
+}
+
+.g4-share-cell .perf-rate-bar {
+  flex: 1 1 auto;
+}
+
+.g4-bottlenecks {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.g4-bottleneck-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 12px;
+}
+
+.g4-bottleneck-meta span {
+  color: var(--grey);
+  font-size: 11px;
+}
+
+.g4-disclosure {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--grey);
+}
+
+@media (max-width: 900px) {
+  .g4-charts-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 560px) {
+  .g4-subgrid {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     scroll-behavior: auto !important;

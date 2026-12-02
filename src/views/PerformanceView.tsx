@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Avatar, Button, Field, Input, Pill, SectionTitle, Select } from '@/components/ui';
+import { PerformanceAnalyticsSection } from '@/components/analytics/PerformanceAnalyticsSection';
 import { getTeamMemberAvatar, getUserDesignation } from '@/constants';
 import {
   buildHistoricalPerformance,
@@ -453,6 +454,14 @@ export function PerformanceView({ data, viewerAuth, onOpenItem, setToast, adminA
           </div>
         )}
       </section>
+
+      {/* G4.2 Performance Analytics (Reports, Trends, Delivery & Workload) */}
+      <PerformanceAnalyticsSection
+        summaries={data.summaries}
+        members={data.members}
+        accountabilityAvailable={data.accountabilityAvailable}
+        selectedMemberId={selectedMemberId}
+      />
 
       {/* Historical Performance & Ledger (hidden for reviewers) */}
       <section className="perf-section">
