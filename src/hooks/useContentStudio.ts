@@ -37,6 +37,14 @@ export type Item = {
   assigneeId?: string | null;
   priority: string;
   brief: string;
+  dueDate?: string | null;
+  originalDueDate?: string | null;
+  isOverdue?: boolean;
+  isExcused?: boolean;
+  delayEventCount?: number;
+  revisionCount?: number;
+  needsDelayExplanation?: boolean;
+  latestDelayReason?: string | null;
   copy: {
     onScreen: string;
     caption: string;
@@ -215,24 +223,32 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
       return;
     }
     try {
-      const { data: rawItems, error: itemsErr } = await supabase
-        .from('items')
-        .select(`
-          *,
-          assignee:profiles!items_assignee_id_fkey(full_name),
-          item_references(*),
-          item_shots(*),
-          item_assets(*),
-          item_checklist(*),
-          item_comments(
-            id,
-            body,
-            created_at,
-            author:profiles(full_name)
-          )
-        `)
-        .order('post_date', { ascending: true });
+      const [itemsRes, summaryRes] = await Promise.all([
+        supabase
+          .from('items')
+          .select(`
+            *,
+            assignee:profiles!items_assignee_id_fkey(full_name),
+            item_references(*),
+            item_shots(*),
+            item_assets(*),
+            item_checklist(*),
+            item_comments(
+              id,
+              body,
+              created_at,
+              author:profiles(full_name)
+            )
+          `)
+          .order('post_date', { ascending: true }),
+        supabase
+          .from('item_accountability_summary')
+          .select(
+            'item_id, is_overdue, is_excused, delay_event_count, revision_count, needs_delay_explanation, latest_delay_reason'
+          ),
+      ]);
 
+      const { data: rawItems, error: itemsErr } = itemsRes;
       if (itemsErr) {
         if (itemsErr.code === 'PGRST205' || itemsErr.message?.includes('schema cache')) {
           setDbTablesMissing(true);
@@ -240,19 +256,36 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         throw itemsErr;
       }
 
-      const mapped: Item[] = (rawItems || []).map((row: any) => ({
-        id: row.id,
-        title: row.title,
-        type: row.content_type as ContentType,
-        pillar: row.pillar as Pillar,
-        goal: row.goal,
-        date: row.post_date,
-        time: (row.post_time || '18:30').slice(0, 5),
-        status: row.status as Status,
-        assignee: row.assignee?.full_name || '',
-        assigneeId: row.assignee_id,
-        priority: row.priority,
-        brief: row.brief || '',
+      const summaryMap = new Map<string, any>();
+      if (!summaryRes.error && Array.isArray(summaryRes.data)) {
+        for (const s of summaryRes.data) {
+          summaryMap.set(s.item_id, s);
+        }
+      }
+
+      const mapped: Item[] = (rawItems || []).map((row: any) => {
+        const acc = summaryMap.get(row.id);
+        return {
+          id: row.id,
+          title: row.title,
+          type: row.content_type as ContentType,
+          pillar: row.pillar as Pillar,
+          goal: row.goal,
+          date: row.post_date,
+          time: (row.post_time || '18:30').slice(0, 5),
+          status: row.status as Status,
+          assignee: row.assignee?.full_name || '',
+          assigneeId: row.assignee_id,
+          priority: row.priority,
+          brief: row.brief || '',
+          dueDate: row.due_date ?? null,
+          originalDueDate: row.original_due_date ?? null,
+          isOverdue: acc ? Boolean(acc.is_overdue) : undefined,
+          isExcused: acc ? Boolean(acc.is_excused) : undefined,
+          delayEventCount: acc ? Number(acc.delay_event_count || 0) : undefined,
+          revisionCount: acc ? Number(acc.revision_count || 0) : undefined,
+          needsDelayExplanation: acc ? Boolean(acc.needs_delay_explanation) : undefined,
+          latestDelayReason: acc ? (acc.latest_delay_reason ?? null) : undefined,
         copy: {
           onScreen: row.copy_on_screen || '',
           caption: row.copy_caption || '',
@@ -303,7 +336,8 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
             time: new Date(c.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           })),
         verifyDate: row.verify_date,
-      }));
+      };
+      });
 
       setItems(mapped);
     } catch (e: any) {
@@ -446,6 +480,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
       if (patch.priority !== undefined) dbPatch.priority = patch.priority;
       if (patch.brief !== undefined) dbPatch.brief = patch.brief;
       if (patch.verifyDate !== undefined) dbPatch.verify_date = patch.verifyDate;
+      if (patch.dueDate !== undefined) dbPatch.due_date = patch.dueDate || null;
       if ('assigneeId' in patch) dbPatch.assignee_id = patch.assigneeId || null;
 
       if (Object.keys(dbPatch).length > 0) {

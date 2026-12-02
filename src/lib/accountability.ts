@@ -350,3 +350,26 @@ export function buildNotificationReadPatch(nowIso: string = new Date().toISOStri
 export function formatDemoWriteNotice(actionSummary: string): string {
   return `DEMO — not saved: ${actionSummary}`;
 }
+
+export type ItemDelayBadge = 'OVERDUE' | 'DELAYED' | 'EXCUSED';
+
+/** Determine delayed-task indicator badge for Calendar/Board/Drawer cards without altering on-track items. */
+export function getItemDelayBadge(
+  item: {
+    status: string;
+    dueDate?: string | null;
+    isOverdue?: boolean;
+    isExcused?: boolean;
+    delayEventCount?: number;
+  },
+  todayUtc: string = getTodayUtcDate()
+): ItemDelayBadge | null {
+  if (item.isExcused) return 'EXCUSED';
+  const isLocked = LOCKED_ITEM_STATUSES.has(item.status);
+  const overdue =
+    !isLocked &&
+    (item.isOverdue === true || Boolean(item.dueDate && isValidIsoDate(item.dueDate) && todayUtc > item.dueDate));
+  if (overdue) return 'OVERDUE';
+  if ((item.delayEventCount ?? 0) > 0) return 'DELAYED';
+  return null;
+}

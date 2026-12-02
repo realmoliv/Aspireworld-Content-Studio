@@ -2,6 +2,7 @@ import React from 'react';
 import type { Item, FilterState, TeamMember } from '@/types';
 import { SectionTitle, Button, Field, Select, Empty } from '@/components/ui';
 import { types, pillars, statuses, slug, missing } from '@/constants';
+import { getItemDelayBadge } from '@/lib/accountability';
 
 interface CalendarViewProps {
   items: Item[];
@@ -162,7 +163,9 @@ export function CalendarView({
                 <div className="day-items">
                   {items
                     .filter((i) => Number(i.date.slice(8)) === day)
-                    .map((item) => (
+                    .map((item) => {
+                      const delayBadge = getItemDelayBadge(item);
+                      return (
                       <button
                         draggable={canWrite}
                         onDragStart={(e) => {
@@ -183,9 +186,15 @@ export function CalendarView({
                           </b>
                         </span>
                         <strong>{item.title}</strong>
+                        {delayBadge && (
+                          <span className={`delay-indicator-badge delay-indicator-${delayBadge.toLowerCase()}`}>
+                            {delayBadge}
+                          </span>
+                        )}
                         {missing(item) && <i title="Missing required details" />}
                       </button>
-                    ))}
+                      );
+                    })}
                 </div>
               </div>
             ) : (
