@@ -4,6 +4,14 @@ import { Button, Field, Input, Textarea, Select, Pill, Avatar } from '@/componen
 import { AssetUploadManager } from '@/components/AssetUploadManager';
 import { ReferenceEmbedPreview } from '@/components/ReferenceEmbedPreview';
 import { types, pillars, statuses, specMap, slug, getChecklistForType, getUserDesignation, getUserTitleCaseDesignation, getTeamMemberAvatar } from '@/constants';
+import {
+  canSubmitDelayRevisionForItem,
+  getItemDelayBadge,
+  getMinRevisedDueDateUtc,
+  validateAdminReason,
+  validateDelayRevisionInput,
+} from '@/lib/accountability';
+import type { AccountabilityActionResult, ItemDelayHistoryState } from '@/hooks/useAccountability';
 
 function parseCarouselSlides(onScreen: string): string[] {
   if (!onScreen || !onScreen.trim()) return [''];
@@ -46,6 +54,31 @@ interface DetailDrawerProps {
   onDeleteAsset?: (assetId: string, storagePath?: string | null) => Promise<void>;
   onAddComment?: (text: string) => void;
   onDelete?: () => void;
+  viewerRole?: {
+    isDemoMode: boolean;
+    isAdmin: boolean;
+    isEditor: boolean;
+    isReviewer: boolean;
+    userId?: string | null;
+  };
+  accountability?: {
+    historyState?: ItemDelayHistoryState;
+    isSubmitting: boolean;
+    onLoadHistory: (itemId: string) => Promise<void>;
+    onSubmitRevision: (input: {
+      itemId: string;
+      originalDueDate?: string | null;
+      currentDueDate?: string | null;
+      revisedDueDate: string;
+      reason: string;
+      status: string;
+    }) => Promise<AccountabilityActionResult>;
+    onExcuseDelay: (input: {
+      delayEventId: string;
+      itemId: string;
+      reason: string;
+    }) => Promise<AccountabilityActionResult>;
+  };
 }
 
 export function DetailDrawer({
@@ -66,10 +99,19 @@ export function DetailDrawer({
   onDeleteAsset,
   onAddComment,
   onDelete,
+  viewerRole,
+  accountability,
 }: DetailDrawerProps) {
   const effectiveCanDelete = canDelete ?? isAdmin;
-  const [tab, setTab] = useState<'brief' | 'copy' | 'shots' | 'assets' | 'review'>('brief');
+  const [tab, setTab] = useState<'brief' | 'copy' | 'shots' | 'assets' | 'review' | 'delays'>('brief');
   const [comment, setComment] = useState('');
+  const [initialDueDateInput, setInitialDueDateInput] = useState(item.dueDate || '');
+  const [revisedDateInput, setRevisedDateInput] = useState('');
+  const [delayReasonInput, setDelayReasonInput] = useState('');
+  const [delayFormError, setDelayFormError] = useState<string | null>(null);
+  const [excusingEventId, setExcusingEventId] = useState<string | null>(null);
+  const [excuseReasonInput, setExcuseReasonInput] = useState('');
+  const [excuseError, setExcuseError] = useState<string | null>(null);
 
   const isCarousel = item.type === 'Carousel';
 
@@ -77,7 +119,20 @@ export function DetailDrawer({
 
   useEffect(() => {
     setSlides(parseCarouselSlides(item.copy.onScreen));
+    setInitialDueDateInput(item.dueDate || '');
+    setRevisedDateInput('');
+    setDelayReasonInput('');
+    setDelayFormError(null);
+    setExcusingEventId(null);
+    setExcuseReasonInput('');
+    setExcuseError(null);
   }, [item.id, item.type]);
+
+  useEffect(() => {
+    if (tab === 'delays' && accountability) {
+      void accountability.onLoadHistory(item.id);
+    }
+  }, [tab, item.id, accountability?.onLoadHistory]);
 
   const handleSlideChange = (index: number, val: string) => {
     if (!canWrite) return;
@@ -138,6 +193,14 @@ export function DetailDrawer({
           <div>
             <Pill tone={`pillar-${slug(item.pillar)}`}>{item.pillar}</Pill>
             {item.verifyDate && <Pill tone="verify">VERIFY DATE</Pill>}
+            {(() => {
+              const delayBadge = getItemDelayBadge(item);
+              return delayBadge ? (
+                <span className={`delay-indicator-badge delay-indicator-${delayBadge.toLowerCase()}`}>
+                  {delayBadge}
+                </span>
+              ) : null;
+            })()}
             <h2>{item.title}</h2>
             <span>
               {item.date} · {item.time}
@@ -167,15 +230,20 @@ export function DetailDrawer({
         </div>
 
         <nav className="tabs">
-          {(['brief', 'copy', 'shots', 'assets', 'review'] as const).map((x) => (
-            <button
-              key={x}
-              className={tab === x ? 'active' : ''}
-              onClick={() => setTab(x)}
-            >
-              {x.toUpperCase()}
-            </button>
-          ))}
+          {(['brief', 'copy', 'shots', 'assets', 'review', 'delays'] as const).map((x) => {
+            const delayCount = item.delayEventCount ?? 0;
+            const showDelayBadge = x === 'delays' && (item.isOverdue || delayCount > 0);
+            return (
+              <button
+                key={x}
+                className={tab === x ? 'active' : ''}
+                onClick={() => setTab(x)}
+              >
+                {x.toUpperCase()}
+                {showDelayBadge ? ` (${delayCount || '!'})` : ''}
+              </button>
+            );
+          })}
         </nav>
 
         <div className="drawer-content">
@@ -654,6 +722,292 @@ export function DetailDrawer({
               )}
             </>
           )}
+
+          {tab === 'delays' && (() => {
+            const effectiveViewer = viewerRole ?? {
+              isDemoMode: true,
+              isAdmin,
+              isEditor: false,
+              isReviewer: false,
+              userId: null,
+            };
+            const canSubmitDelay = canSubmitDelayRevisionForItem(effectiveViewer, {
+              assigneeId: item.assigneeId,
+              status: item.status,
+            });
+            const minRevisedUtc = getMinRevisedDueDateUtc(item.originalDueDate, item.dueDate);
+            const revisionValidation = validateDelayRevisionInput({
+              originalDueDate: item.originalDueDate,
+              currentDueDate: item.dueDate,
+              revisedDueDate: revisedDateInput,
+              reason: delayReasonInput,
+              status: item.status,
+            });
+            const histState = accountability?.historyState;
+            const memberNameById = new Map(teamMembers.map((m) => [m.id, m.full_name]));
+            const excusedEventIds = new Set((histState?.excuses || []).map((ex) => ex.delay_event_id));
+            const isLockedStatus = ['Approved', 'Scheduled', 'Posted', 'Cancelled'].includes(item.status);
+
+            return (
+              <div className="delay-tab">
+                <div className="delay-deadlines-grid">
+                  <div className="delay-deadline-card">
+                    <span className="eyebrow">ORIGINAL DEADLINE (IMMUTABLE)</span>
+                    <strong>{item.originalDueDate || 'Not set'}</strong>
+                    <small>Locked automatically once initial due date is set</small>
+                  </div>
+                  <div className="delay-deadline-card">
+                    <span className="eyebrow">CURRENT / REVISED DEADLINE</span>
+                    <strong className={item.isOverdue ? 'perf-danger' : ''}>
+                      {item.dueDate || 'Not set'}
+                    </strong>
+                    <small>
+                      {item.originalDueDate && item.dueDate && item.dueDate !== item.originalDueDate
+                        ? `Extended past original (${item.originalDueDate})`
+                        : 'Current active due date'}
+                    </small>
+                  </div>
+                </div>
+
+                {!item.originalDueDate && canWrite && !isLockedStatus && (
+                  <div className="delay-panel">
+                    <span className="eyebrow">SET INITIAL DUE DATE</span>
+                    <p className="perf-muted">
+                      Setting an initial due date locks it as the immutable original deadline.
+                    </p>
+                    <div className="delay-inline-row">
+                      <Input
+                        type="date"
+                        value={initialDueDateInput}
+                        onChange={(e) => setInitialDueDateInput(e.target.value)}
+                      />
+                      <Button
+                        variant="primary"
+                        disabled={!initialDueDateInput}
+                        onClick={() => {
+                          if (!initialDueDateInput) return;
+                          onUpdate({
+                            dueDate: initialDueDateInput,
+                            originalDueDate: initialDueDateInput,
+                          });
+                          setToast(`Initial due date set to ${initialDueDateInput}.`);
+                        }}
+                      >
+                        SAVE DUE DATE
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {item.originalDueDate && (
+                  <div className="delay-panel">
+                    <span className="eyebrow">SUBMIT DELAY REASON & REVISED DEADLINE</span>
+                    {!canSubmitDelay ? (
+                      <p className="perf-muted">
+                        Read-only: {isLockedStatus
+                          ? 'Completed or cancelled items cannot receive delay revisions.'
+                          : 'Only an administrator or the assigned team member can submit a delay revision.'}
+                      </p>
+                    ) : (
+                      <div className="delay-form">
+                        <Field label={`REVISED DUE DATE (MIN ${minRevisedUtc} UTC)`} required>
+                          <Input
+                            type="date"
+                            min={minRevisedUtc}
+                            value={revisedDateInput}
+                            onChange={(e) => {
+                              setRevisedDateInput(e.target.value);
+                              setDelayFormError(null);
+                            }}
+                          />
+                        </Field>
+                        <Field label="DELAY REASON (MIN 5 CHARACTERS)" required>
+                          <Textarea
+                            rows={3}
+                            value={delayReasonInput}
+                            placeholder="Explain why the deadline moved and the new plan..."
+                            onChange={(e) => {
+                              setDelayReasonInput(e.target.value);
+                              setDelayFormError(null);
+                            }}
+                          />
+                        </Field>
+                        {(delayFormError ||
+                          (revisedDateInput && revisionValidation.errors.revisedDueDate) ||
+                          (delayReasonInput && revisionValidation.errors.reason)) && (
+                          <div className="field-error-msg">
+                            {delayFormError ||
+                              revisionValidation.errors.revisedDueDate ||
+                              revisionValidation.errors.reason}
+                          </div>
+                        )}
+                        <Button
+                          variant="primary"
+                          disabled={!revisionValidation.valid || accountability?.isSubmitting}
+                          onClick={async () => {
+                            if (!accountability) return;
+                            const res = await accountability.onSubmitRevision({
+                              itemId: item.id,
+                              originalDueDate: item.originalDueDate,
+                              currentDueDate: item.dueDate,
+                              revisedDueDate: revisedDateInput,
+                              reason: delayReasonInput,
+                              status: item.status,
+                            });
+                            if (!res.ok) {
+                              setDelayFormError(res.message);
+                              return;
+                            }
+                            setRevisedDateInput('');
+                            setDelayReasonInput('');
+                            setDelayFormError(null);
+                            setToast(res.message);
+                          }}
+                        >
+                          {accountability?.isSubmitting ? 'SUBMITTING...' : 'SUBMIT DELAY REVISION'}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="delay-panel">
+                  <span className="eyebrow">CHRONOLOGICAL DELAY HISTORY</span>
+                  {histState?.status === 'loading' && (
+                    <p className="perf-muted">Loading delay history...</p>
+                  )}
+                  {(histState?.status === 'schema_missing' ||
+                    histState?.status === 'permission_denied' ||
+                    histState?.status === 'network') && (
+                    <p className="field-error-msg">{histState.errorMessage}</p>
+                  )}
+                  {histState?.status === 'ok' &&
+                    histState.events.length === 0 &&
+                    histState.revisions.length === 0 &&
+                    histState.excuses.length === 0 && (
+                      <p className="perf-muted">No delay events or revisions recorded for this item.</p>
+                    )}
+
+                  {histState &&
+                    (histState.events.length > 0 ||
+                      histState.revisions.length > 0 ||
+                      histState.excuses.length > 0) && (
+                      <div className="delay-timeline">
+                        {histState.events.map((ev) => {
+                          const isExcused = excusedEventIds.has(ev.id);
+                          const isExcusingThis = excusingEventId === ev.id;
+                          return (
+                            <div key={ev.id} className="delay-timeline-item">
+                              <div className="delay-timeline-head">
+                                <strong>
+                                  {ev.event_type === 'overdue_revised' ? 'REVISED DEADLINE MISSED' : 'INITIAL DEADLINE MISSED'}
+                                </strong>
+                                <span>{ev.effective_due_date}</span>
+                              </div>
+                              <small>
+                                Detected {ev.detected_at.slice(0, 10)} · Original due {ev.original_due_date}
+                                {ev.member_id ? ` · ${memberNameById.get(ev.member_id) || 'Assigned member'}` : ''}
+                              </small>
+                              {isExcused ? (
+                                <Pill>EXCUSED</Pill>
+                              ) : (effectiveViewer.isAdmin || effectiveViewer.isDemoMode) && (
+                                <div className="delay-excuse-box">
+                                  {!isExcusingThis ? (
+                                    <Button
+                                      onClick={() => {
+                                        setExcusingEventId(ev.id);
+                                        setExcuseReasonInput('');
+                                        setExcuseError(null);
+                                      }}
+                                    >
+                                      EXCUSE DELAY
+                                    </Button>
+                                  ) : (
+                                    <div className="delay-excuse-form">
+                                      <Input
+                                        value={excuseReasonInput}
+                                        placeholder="Mandatory excuse reason (min 3 chars)..."
+                                        onChange={(e) => {
+                                          setExcuseReasonInput(e.target.value);
+                                          setExcuseError(null);
+                                        }}
+                                      />
+                                      {excuseError && <div className="field-error-msg">{excuseError}</div>}
+                                      <div className="delay-inline-row">
+                                        <Button
+                                          onClick={() => {
+                                            setExcusingEventId(null);
+                                            setExcuseReasonInput('');
+                                            setExcuseError(null);
+                                          }}
+                                        >
+                                          CANCEL
+                                        </Button>
+                                        <Button
+                                          variant="primary"
+                                          disabled={
+                                            Boolean(validateAdminReason(excuseReasonInput, 'Excuse reason')) ||
+                                            accountability?.isSubmitting
+                                          }
+                                          onClick={async () => {
+                                            if (!accountability) return;
+                                            const res = await accountability.onExcuseDelay({
+                                              delayEventId: ev.id,
+                                              itemId: item.id,
+                                              reason: excuseReasonInput,
+                                            });
+                                            if (!res.ok) {
+                                              setExcuseError(res.message);
+                                              return;
+                                            }
+                                            setExcusingEventId(null);
+                                            setExcuseReasonInput('');
+                                            setToast(res.message);
+                                          }}
+                                        >
+                                          CONFIRM EXCUSE
+                                        </Button>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+
+                        {histState.revisions.map((rev) => (
+                          <div key={rev.id} className="delay-timeline-item">
+                            <div className="delay-timeline-head">
+                              <strong>DEADLINE REVISED</strong>
+                              <span>{rev.previous_due_date} ➔ {rev.revised_due_date}</span>
+                            </div>
+                            <p>{rev.reason}</p>
+                            <small>
+                              Submitted {rev.created_at.slice(0, 10)} by{' '}
+                              {memberNameById.get(rev.submitted_by) || 'Team member'}
+                            </small>
+                          </div>
+                        ))}
+
+                        {histState.excuses.map((ex) => (
+                          <div key={ex.id} className="delay-timeline-item">
+                            <div className="delay-timeline-head">
+                              <strong>DELAY EXCUSED</strong>
+                              <span>{ex.created_at.slice(0, 10)}</span>
+                            </div>
+                            <p>{ex.reason}</p>
+                            <small>
+                              Excused by {memberNameById.get(ex.excused_by) || 'Administrator'}
+                            </small>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </aside>
     </div>

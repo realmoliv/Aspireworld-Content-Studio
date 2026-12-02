@@ -14,6 +14,9 @@ import { LeadsView } from '@/views/LeadsView';
 import { PerformanceView } from '@/views/PerformanceView';
 import { DetailDrawer } from '@/views/DetailDrawer';
 import { usePerformanceData } from '@/hooks/usePerformanceData';
+import { useAccountability } from '@/hooks/useAccountability';
+import { useNotifications } from '@/hooks/useNotifications';
+import { parseNotificationRoute } from '@/lib/accountability';
 import { makeItem, pillars, getUserDesignation, getTeamMemberAvatar } from '@/constants';
 import { getLocalTodayDate } from '@/lib/leadValidation';
 import type { Item, Lead, Pillar, ContentType, FilterState, ReferenceItem } from '@/types';
@@ -65,6 +68,8 @@ function ContentStudioApp() {
     [isDemoMode, isAdmin, role, user?.id],
   );
   const performanceData = usePerformanceData(performanceViewerAuth, studio.teamMembers, canAccessStudio);
+  const accountability = useAccountability(performanceViewerAuth);
+  const notificationsState = useNotifications(user?.id ?? null, canAccessStudio);
 
   const [localItems, setLocalItems] = useState<Item[]>(() => {
     if (isSupabaseConfigured) return [];
@@ -749,6 +754,44 @@ function ContentStudioApp() {
           canComment={canComment}
           isAdmin={isAdmin}
           canDelete={canDelete}
+          viewerRole={performanceViewerAuth}
+          accountability={{
+            historyState: accountability.historyByItem[selected.id],
+            isSubmitting: accountability.isSubmitting,
+            onLoadHistory: accountability.loadItemDelayHistory,
+            onSubmitRevision: async (input) => {
+              const res = await accountability.submitDelayRevision(input);
+              if (res.ok) {
+                if (!isConnected) {
+                  setLocalItems((prev) =>
+                    prev.map((it) =>
+                      it.id === input.itemId
+                        ? { ...it, dueDate: input.revisedDueDate, isOverdue: false, needsDelayExplanation: false }
+                        : it
+                    )
+                  );
+                } else {
+                  await studio.refreshItems();
+                  await performanceData.refresh();
+                }
+              }
+              return res;
+            },
+            onExcuseDelay: async (input) => {
+              const res = await accountability.excuseDelay(input);
+              if (res.ok) {
+                if (!isConnected) {
+                  setLocalItems((prev) =>
+                    prev.map((it) => (it.id === input.itemId ? { ...it, isExcused: true } : it))
+                  );
+                } else {
+                  await studio.refreshItems();
+                  await performanceData.refresh();
+                }
+              }
+              return res;
+            },
+          }}
           onUploadAsset={async (file, version) => {
             if (!canWrite) {
               throw new Error('Unauthorized: write permission required.');
