@@ -8,6 +8,7 @@ import {
   canSubmitDelayRevisionForItem,
   getItemDelayBadge,
   getMinRevisedDueDateUtc,
+  mergeChronologicalDelayHistory,
   validateAdminReason,
   validateDelayRevisionInput,
 } from '@/lib/accountability';
@@ -893,115 +894,129 @@ export function DetailDrawer({
                       histState.revisions.length > 0 ||
                       histState.excuses.length > 0) && (
                       <div className="delay-timeline">
-                        {histState.events.map((ev) => {
-                          const isExcused = excusedEventIds.has(ev.id);
-                          const isExcusingThis = excusingEventId === ev.id;
-                          return (
-                            <div key={ev.id} className="delay-timeline-item">
-                              <div className="delay-timeline-head">
-                                <strong>
-                                  {ev.event_type === 'overdue_revised' ? 'REVISED DEADLINE MISSED' : 'INITIAL DEADLINE MISSED'}
-                                </strong>
-                                <span>{ev.effective_due_date}</span>
-                              </div>
-                              <small>
-                                Detected {ev.detected_at.slice(0, 10)} · Original due {ev.original_due_date}
-                                {ev.member_id ? ` · ${memberNameById.get(ev.member_id) || 'Assigned member'}` : ''}
-                              </small>
-                              {isExcused ? (
-                                <Pill>EXCUSED</Pill>
-                              ) : (effectiveViewer.isAdmin || effectiveViewer.isDemoMode) && (
-                                <div className="delay-excuse-box">
-                                  {!isExcusingThis ? (
-                                    <Button
-                                      onClick={() => {
-                                        setExcusingEventId(ev.id);
-                                        setExcuseReasonInput('');
-                                        setExcuseError(null);
-                                      }}
-                                    >
-                                      EXCUSE DELAY
-                                    </Button>
-                                  ) : (
-                                    <div className="delay-excuse-form">
-                                      <Input
-                                        value={excuseReasonInput}
-                                        placeholder="Mandatory excuse reason (min 3 chars)..."
-                                        onChange={(e) => {
-                                          setExcuseReasonInput(e.target.value);
+                        {mergeChronologicalDelayHistory(
+                          histState.events,
+                          histState.revisions,
+                          histState.excuses
+                        ).map((entry) => {
+                          if (entry.kind === 'event') {
+                            const ev = entry.record;
+                            const isExcused = excusedEventIds.has(ev.id);
+                            const isExcusingThis = excusingEventId === ev.id;
+                            const detectedDate = ev.detected_at ? ev.detected_at.slice(0, 10) : 'Unknown date';
+                            return (
+                              <div key={`event-${ev.id}`} className="delay-timeline-item">
+                                <div className="delay-timeline-head">
+                                  <strong>
+                                    {ev.event_type === 'overdue_revised' ? 'REVISED DEADLINE MISSED' : 'INITIAL DEADLINE MISSED'}
+                                  </strong>
+                                  <span>{ev.effective_due_date}</span>
+                                </div>
+                                <small>
+                                  Detected {detectedDate} · Original due {ev.original_due_date}
+                                  {ev.member_id ? ` · ${memberNameById.get(ev.member_id) || 'Assigned member'}` : ''}
+                                </small>
+                                {isExcused ? (
+                                  <Pill>EXCUSED</Pill>
+                                ) : (effectiveViewer.isAdmin || effectiveViewer.isDemoMode) && (
+                                  <div className="delay-excuse-box">
+                                    {!isExcusingThis ? (
+                                      <Button
+                                        onClick={() => {
+                                          setExcusingEventId(ev.id);
+                                          setExcuseReasonInput('');
                                           setExcuseError(null);
                                         }}
-                                      />
-                                      {excuseError && <div className="field-error-msg">{excuseError}</div>}
-                                      <div className="delay-inline-row">
-                                        <Button
-                                          onClick={() => {
-                                            setExcusingEventId(null);
-                                            setExcuseReasonInput('');
+                                      >
+                                        EXCUSE DELAY
+                                      </Button>
+                                    ) : (
+                                      <div className="delay-excuse-form">
+                                        <Input
+                                          value={excuseReasonInput}
+                                          placeholder="Mandatory excuse reason (min 3 chars)..."
+                                          onChange={(e) => {
+                                            setExcuseReasonInput(e.target.value);
                                             setExcuseError(null);
                                           }}
-                                        >
-                                          CANCEL
-                                        </Button>
-                                        <Button
-                                          variant="primary"
-                                          disabled={
-                                            Boolean(validateAdminReason(excuseReasonInput, 'Excuse reason')) ||
-                                            accountability?.isSubmitting
-                                          }
-                                          onClick={async () => {
-                                            if (!accountability) return;
-                                            const res = await accountability.onExcuseDelay({
-                                              delayEventId: ev.id,
-                                              itemId: item.id,
-                                              reason: excuseReasonInput,
-                                            });
-                                            if (!res.ok) {
-                                              setExcuseError(res.message);
-                                              return;
+                                        />
+                                        {excuseError && <div className="field-error-msg">{excuseError}</div>}
+                                        <div className="delay-inline-row">
+                                          <Button
+                                            onClick={() => {
+                                              setExcusingEventId(null);
+                                              setExcuseReasonInput('');
+                                              setExcuseError(null);
+                                            }}
+                                          >
+                                            CANCEL
+                                          </Button>
+                                          <Button
+                                            variant="primary"
+                                            disabled={
+                                              Boolean(validateAdminReason(excuseReasonInput, 'Excuse reason')) ||
+                                              accountability?.isSubmitting
                                             }
-                                            setExcusingEventId(null);
-                                            setExcuseReasonInput('');
-                                            setToast(res.message);
-                                          }}
-                                        >
-                                          CONFIRM EXCUSE
-                                        </Button>
+                                            onClick={async () => {
+                                              if (!accountability) return;
+                                              const res = await accountability.onExcuseDelay({
+                                                delayEventId: ev.id,
+                                                itemId: item.id,
+                                                reason: excuseReasonInput,
+                                              });
+                                              if (!res.ok) {
+                                                setExcuseError(res.message);
+                                                return;
+                                              }
+                                              setExcusingEventId(null);
+                                              setExcuseReasonInput('');
+                                              setToast(res.message);
+                                            }}
+                                          >
+                                            CONFIRM EXCUSE
+                                          </Button>
+                                        </div>
                                       </div>
-                                    </div>
-                                  )}
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          }
+
+                          if (entry.kind === 'revision') {
+                            const rev = entry.record;
+                            const submittedDate = rev.created_at ? rev.created_at.slice(0, 10) : 'Unknown date';
+                            return (
+                              <div key={`revision-${rev.id}`} className="delay-timeline-item">
+                                <div className="delay-timeline-head">
+                                  <strong>DEADLINE REVISED</strong>
+                                  <span>{rev.previous_due_date} ➔ {rev.revised_due_date}</span>
                                 </div>
-                              )}
+                                <p>{rev.reason}</p>
+                                <small>
+                                  Submitted {submittedDate} by{' '}
+                                  {memberNameById.get(rev.submitted_by) || 'Team member'}
+                                </small>
+                              </div>
+                            );
+                          }
+
+                          const ex = entry.record;
+                          const excusedDate = ex.created_at ? ex.created_at.slice(0, 10) : 'Unknown date';
+                          return (
+                            <div key={`excuse-${ex.id}`} className="delay-timeline-item">
+                              <div className="delay-timeline-head">
+                                <strong>DELAY EXCUSED</strong>
+                                <span>{excusedDate}</span>
+                              </div>
+                              <p>{ex.reason}</p>
+                              <small>
+                                Excused by {memberNameById.get(ex.excused_by) || 'Administrator'}
+                              </small>
                             </div>
                           );
                         })}
-
-                        {histState.revisions.map((rev) => (
-                          <div key={rev.id} className="delay-timeline-item">
-                            <div className="delay-timeline-head">
-                              <strong>DEADLINE REVISED</strong>
-                              <span>{rev.previous_due_date} ➔ {rev.revised_due_date}</span>
-                            </div>
-                            <p>{rev.reason}</p>
-                            <small>
-                              Submitted {rev.created_at.slice(0, 10)} by{' '}
-                              {memberNameById.get(rev.submitted_by) || 'Team member'}
-                            </small>
-                          </div>
-                        ))}
-
-                        {histState.excuses.map((ex) => (
-                          <div key={ex.id} className="delay-timeline-item">
-                            <div className="delay-timeline-head">
-                              <strong>DELAY EXCUSED</strong>
-                              <span>{ex.created_at.slice(0, 10)}</span>
-                            </div>
-                            <p>{ex.reason}</p>
-                            <small>
-                              Excused by {memberNameById.get(ex.excused_by) || 'Administrator'}
-                            </small>
-                          </div>
-                        ))}
                       </div>
                     )}
                 </div>

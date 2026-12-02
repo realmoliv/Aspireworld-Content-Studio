@@ -294,7 +294,7 @@ export function usePerformanceData(
         ? (() => {
             const q = supabase
               .from('score_ledger')
-              .select('id, event_id, member_id, item_id, delay_event_id, entry_type, point_delta, reason, source_event_type, created_at')
+              .select('id, event_id, member_id, item_id, delay_event_id, entry_type, point_delta, reason, source_event_type, reversal_of_id, created_at')
               .order('created_at', { ascending: false })
               .range(0, LEDGER_PAGE_SIZE);
             return viewerAuth.isEditor && viewerAuth.userId ? q.eq('member_id', viewerAuth.userId) : q;
@@ -442,7 +442,7 @@ export function usePerformanceData(
       const offset = ledgerOffsetRef.current;
       let query = supabase
         .from('score_ledger')
-        .select('id, event_id, member_id, item_id, delay_event_id, entry_type, point_delta, reason, source_event_type, created_at')
+        .select('id, event_id, member_id, item_id, delay_event_id, entry_type, point_delta, reason, source_event_type, reversal_of_id, created_at')
         .order('created_at', { ascending: false })
         .range(offset, offset + LEDGER_PAGE_SIZE);
 

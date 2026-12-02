@@ -6,7 +6,9 @@ import {
   classifyItemWorkState,
   computeMemberScorecards,
   computeTeamOverview,
+  getReversedLedgerIds,
   isDateInPeriod,
+  isLedgerEntryReversible,
   isSummaryInPeriod,
   toKolkataDate,
   type LedgerEntryLikeRow,
@@ -145,15 +147,10 @@ export function PerformanceView({ data, viewerAuth, onOpenItem, setToast, adminA
   const canSeeLedger =
     !viewerAuth.isReviewer && (viewerAuth.isDemoMode || viewerAuth.isAdmin || viewerAuth.isEditor);
   const canUseAdminControls = Boolean(adminActions && (viewerAuth.isAdmin || viewerAuth.isDemoMode));
-  const reversedLedgerIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const e of data.ledgerEntries) {
-      if (e.entry_type === 'reversal' && (e as any).reversal_of_id) {
-        ids.add((e as any).reversal_of_id);
-      }
-    }
-    return ids;
-  }, [data.ledgerEntries]);
+  const reversedLedgerIds = useMemo(
+    () => getReversedLedgerIds(data.ledgerEntries),
+    [data.ledgerEntries]
+  );
 
   return (
     <div className="perf-page">
@@ -534,8 +531,7 @@ export function PerformanceView({ data, viewerAuth, onOpenItem, setToast, adminA
                   <tbody>
                     {filteredLedger.map((entry) => {
                       const itemTitle = entry.item_id ? itemTitleById.get(entry.item_id) : null;
-                      const isReversible =
-                        entry.entry_type !== 'reversal' && !reversedLedgerIds.has(entry.id);
+                      const isReversible = isLedgerEntryReversible(entry, reversedLedgerIds);
                       return (
                         <tr key={entry.id}>
                           <td>{toKolkataDate(entry.created_at) || entry.created_at.slice(0, 10)}</td>

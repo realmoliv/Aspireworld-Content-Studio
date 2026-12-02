@@ -373,3 +373,58 @@ export function getItemDelayBadge(
   if ((item.delayEventCount ?? 0) > 0) return 'DELAYED';
   return null;
 }
+
+export type DelayHistoryTimelineItem =
+  | { kind: 'event'; timestamp: string | null; sortMs: number; record: DelayEventRecord }
+  | { kind: 'revision'; timestamp: string | null; sortMs: number; record: DelayRevisionRecord }
+  | { kind: 'excuse'; timestamp: string | null; sortMs: number; record: DelayExcuseRecord };
+
+const HISTORY_KIND_RANK: Record<DelayHistoryTimelineItem['kind'], number> = {
+  excuse: 0,
+  revision: 1,
+  event: 2,
+};
+
+function parseTimestampMs(ts?: string | null): number {
+  if (!ts) return -1;
+  const ms = Date.parse(ts);
+  return Number.isNaN(ms) ? -1 : ms;
+}
+
+/**
+ * Merge delay events, revisions, and excuses into one deterministic chronological list (newest first).
+ * Missing/invalid timestamps sort safely to the end without inventing dates.
+ */
+export function mergeChronologicalDelayHistory(
+  events: DelayEventRecord[],
+  revisions: DelayRevisionRecord[],
+  excuses: DelayExcuseRecord[]
+): DelayHistoryTimelineItem[] {
+  const combined: DelayHistoryTimelineItem[] = [
+    ...events.map((record) => ({
+      kind: 'event' as const,
+      timestamp: record.detected_at || null,
+      sortMs: parseTimestampMs(record.detected_at),
+      record,
+    })),
+    ...revisions.map((record) => ({
+      kind: 'revision' as const,
+      timestamp: record.created_at || null,
+      sortMs: parseTimestampMs(record.created_at),
+      record,
+    })),
+    ...excuses.map((record) => ({
+      kind: 'excuse' as const,
+      timestamp: record.created_at || null,
+      sortMs: parseTimestampMs(record.created_at),
+      record,
+    })),
+  ];
+
+  return combined.sort((a, b) => {
+    if (b.sortMs !== a.sortMs) return b.sortMs - a.sortMs;
+    const rankDiff = HISTORY_KIND_RANK[a.kind] - HISTORY_KIND_RANK[b.kind];
+    if (rankDiff !== 0) return rankDiff;
+    return a.record.id.localeCompare(b.record.id);
+  });
+}

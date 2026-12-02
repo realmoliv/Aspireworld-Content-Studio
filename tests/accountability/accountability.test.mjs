@@ -7,6 +7,7 @@ import {
   formatDemoWriteNotice,
   getMinRevisedDueDateUtc,
   mapAccountabilityError,
+  mergeChronologicalDelayHistory,
   parseNotificationRoute,
   validateAdminReason,
   validateDelayRevisionInput,
@@ -152,4 +153,25 @@ test('useAccountability and useNotifications preserve idempotency key support an
   assert.match(accSrc, /p_idempotency_key:\s*input\.idempotencyKey/);
   assert.match(notifSrc, /buildNotificationReadPatch\(\)/);
   assert.match(notifSrc, /removeChannel\(channel\)/);
+});
+
+test('mergeChronologicalDelayHistory sorts mixed events/revisions/excuses newest-first with deterministic ties and safe missing timestamps', () => {
+  const events = [
+    { id: 'ev-1', item_id: 'i1', member_id: 'u1', original_due_date: '2026-11-20', effective_due_date: '2026-11-20', event_type: 'overdue_initial', detected_at: '2026-11-21T00:05:00Z' },
+    { id: 'ev-missing', item_id: 'i1', member_id: 'u1', original_due_date: '2026-11-20', effective_due_date: '2026-11-20', event_type: 'overdue_initial', detected_at: '' },
+  ];
+  const revisions = [
+    { id: 'rev-1', item_id: 'i1', delay_event_id: 'ev-1', submitted_by: 'u1', previous_due_date: '2026-11-20', revised_due_date: '2026-11-25', original_due_date: '2026-11-20', reason: 'Client requested', created_at: '2026-11-22T10:00:00Z' },
+  ];
+  const excuses = [
+    // Equal timestamp with rev-1 -> deterministic tie-breaker places excuse before revision
+    { id: 'exc-1', delay_event_id: 'ev-1', excused_by: 'u-admin', reason: 'Approved extension', reversal_ledger_id: null, created_at: '2026-11-22T10:00:00Z' },
+  ];
+
+  const merged = mergeChronologicalDelayHistory(events, revisions, excuses);
+  assert.deepEqual(
+    merged.map((m) => `${m.kind}:${m.record.id}`),
+    ['excuse:exc-1', 'revision:rev-1', 'event:ev-1', 'event:ev-missing']
+  );
+  assert.equal(merged[3].timestamp, null);
 });
