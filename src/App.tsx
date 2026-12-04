@@ -348,11 +348,19 @@ function ContentStudioApp() {
     const nextDate = nextMonth
       ? `${String(Number(item.date.slice(0, 4)) + (item.date.slice(5, 7) === '12' ? 1 : 0))}-${String(item.date.slice(5, 7) === '12' ? 1 : Number(item.date.slice(5, 7)) + 1).padStart(2, '0')}-${item.date.slice(8)}`
       : item.date;
-    const copy = {
+    const copy: Item = {
       ...item,
       id: `i${Date.now()}`,
       title: `${item.title} — copy`,
       date: nextDate,
+      status: 'Idea',
+      submittedForReviewAt: null,
+      approvedBy: null,
+      approvedAt: null,
+      hasBeenApprovedOnce: false,
+      approvalCount: 0,
+      currentApprovalEventId: null,
+      isLegacyApproved: false,
       assets: [],
       comments: [],
     };
