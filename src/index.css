@@ -5323,11 +5323,33 @@ td .input:focus {
 
 .g5-rule-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px 10px;
   padding-bottom: 8px;
   border-bottom: 1px solid var(--line);
+}
+
+.g5-streak-pill {
+  display: inline-block;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  font: 700 0.6rem/1.1 "Barlow Condensed", sans-serif;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--grey);
+}
+
+.g5-streak-qualify {
+  border-color: var(--white);
+  color: var(--white);
+}
+
+.g5-streak-break {
+  border-color: var(--red, #e5534b);
+  color: var(--red, #e5534b);
 }
 
 .g5-rule-row:last-child {

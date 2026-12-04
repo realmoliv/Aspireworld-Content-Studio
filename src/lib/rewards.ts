@@ -3,7 +3,7 @@ import type {
   MemberLikeRow,
   PerformanceViewerAuth,
 } from './performance.ts';
-import { toKolkataDate } from './performance.ts';
+import { getReversedLedgerIds, toKolkataDate } from './performance.ts';
 import { isStrictCalendarIso } from './analytics.ts';
 
 export type ItemSize = 'small' | 'medium' | 'large';
@@ -154,6 +154,101 @@ export function isSubmissionOnTimeIst(
   const submittedIst = toKolkataDate(submittedForReviewAt);
   if (!submittedIst) return false;
   return submittedIst <= dueDate!.trim();
+}
+
+export interface ClassifiedRewardEntry {
+  rewardKind: 'base' | 'ontime' | 'other';
+  recipientRole: 'creator' | 'assignee' | 'solo' | 'other';
+  label: string;
+}
+
+export interface MemberRewardBreakdown {
+  creatorPoints: number;
+  assigneePoints: number;
+  soloPoints: number;
+  ontimeBonusPoints: number;
+}
+
+export interface FormattedWeeklyStreakItem {
+  weekStartIst: string;
+  outcome: 'qualify' | 'pause' | 'break' | 'pending' | string;
+  streakCount: number;
+  isFinalized: boolean;
+}
+
+export function classifyRewardLedgerEntry(entry: {
+  entry_type?: string | null;
+  event_id?: string | null;
+}): ClassifiedRewardEntry {
+  const id = entry.event_id || '';
+  const rewardKind: ClassifiedRewardEntry['rewardKind'] = id.startsWith('reward:base:')
+    ? 'base'
+    : id.startsWith('reward:ontime:')
+      ? 'ontime'
+      : 'other';
+
+  const recipientRole: ClassifiedRewardEntry['recipientRole'] = id.endsWith(':creator')
+    ? 'creator'
+    : id.endsWith(':assignee')
+      ? 'assignee'
+      : id.endsWith(':solo')
+        ? 'solo'
+        : 'other';
+
+  const roleText =
+    recipientRole === 'creator'
+      ? 'Creator Share'
+      : recipientRole === 'assignee'
+        ? 'Assignee Share'
+        : recipientRole === 'solo'
+          ? 'Solo'
+          : 'Reward';
+
+  const label = rewardKind === 'ontime' ? `${roleText} · On-Time` : roleText;
+  return { rewardKind, recipientRole, label };
+}
+
+export function summarizeRewardBreakdown(
+  ledgerEntries: LedgerEntryLikeRow[],
+  memberId: string
+): MemberRewardBreakdown {
+  const reversedIds = getReversedLedgerIds(ledgerEntries);
+  let creatorPoints = 0;
+  let assigneePoints = 0;
+  let soloPoints = 0;
+  let ontimeBonusPoints = 0;
+
+  for (const entry of ledgerEntries) {
+    if (entry.member_id !== memberId || entry.entry_type !== 'reward') continue;
+    if (reversedIds.has(entry.id)) continue;
+    const classified = classifyRewardLedgerEntry(entry);
+    if (classified.rewardKind === 'base') {
+      if (classified.recipientRole === 'creator') creatorPoints += entry.point_delta;
+      else if (classified.recipientRole === 'assignee') assigneePoints += entry.point_delta;
+      else if (classified.recipientRole === 'solo') soloPoints += entry.point_delta;
+    } else if (classified.rewardKind === 'ontime') {
+      ontimeBonusPoints += entry.point_delta;
+    }
+  }
+
+  return { creatorPoints, assigneePoints, soloPoints, ontimeBonusPoints };
+}
+
+export function formatRecentWeeklyStreaks(
+  streaks: MemberWeeklyStreakLikeRow[],
+  memberId: string,
+  limit = 4
+): FormattedWeeklyStreakItem[] {
+  return streaks
+    .filter((s) => s.member_id === memberId)
+    .sort((a, b) => b.week_start_ist.localeCompare(a.week_start_ist))
+    .slice(0, Math.max(1, limit))
+    .map((s) => ({
+      weekStartIst: s.week_start_ist,
+      outcome: s.outcome,
+      streakCount: Number(s.streak_count || 0),
+      isFinalized: Boolean(s.is_finalized),
+    }));
 }
 
 export function isCompletionRewardLedgerEntry(entry: { entry_type?: string | null; event_id?: string | null }): boolean {
