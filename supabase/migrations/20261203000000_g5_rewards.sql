@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS public.item_approval_events (
   is_first_approval                BOOLEAN     NOT NULL,
   is_on_time                       BOOLEAN     NOT NULL,
   reward_issued                    BOOLEAN     NOT NULL,
+  reward_skip_reason               TEXT        CHECK (reward_skip_reason IS NULL OR reward_skip_reason IN ('rules_inactive', 'already_rewarded')),
   CONSTRAINT uq_item_approval_seq UNIQUE (item_id, approval_seq)
 );
 
@@ -369,6 +370,9 @@ DECLARE
   v_base_pool     INTEGER;
   v_ontime_pool   INTEGER := 0;
   v_is_first      BOOLEAN;
+  v_rules_active  BOOLEAN;
+  v_reward_issued BOOLEAN;
+  v_skip_reason   TEXT;
   v_seq           INTEGER;
   v_submitted_ist DATE;
   v_is_on_time    BOOLEAN;
@@ -435,17 +439,18 @@ BEGIN
     RAISE EXCEPTION 'Submission timestamp missing; move item into In Review cleanly before approving.';
   END IF;
 
-  -- Fail closed if any required reward rule is missing or inactive.
+  -- Fail closed if any required reward rule is missing or has invalid amount;
+  -- inactive rules allow approval to succeed with reward_issued = false and reward_skip_reason = 'rules_inactive'.
   SELECT * INTO v_rule_small  FROM public.reward_rules WHERE rule_key = 'base_small';
   SELECT * INTO v_rule_medium FROM public.reward_rules WHERE rule_key = 'base_medium';
   SELECT * INTO v_rule_large  FROM public.reward_rules WHERE rule_key = 'base_large';
   SELECT * INTO v_rule_ontime FROM public.reward_rules WHERE rule_key = 'ontime_bonus';
 
-  IF v_rule_small.id IS NULL OR NOT v_rule_small.is_active
-     OR v_rule_medium.id IS NULL OR NOT v_rule_medium.is_active
-     OR v_rule_large.id IS NULL OR NOT v_rule_large.is_active
-     OR v_rule_ontime.id IS NULL OR NOT v_rule_ontime.is_active THEN
-    RAISE EXCEPTION 'Reward rules are inactive or incomplete; approval blocked (fail-closed).';
+  IF v_rule_small.id IS NULL
+     OR v_rule_medium.id IS NULL
+     OR v_rule_large.id IS NULL
+     OR v_rule_ontime.id IS NULL THEN
+    RAISE EXCEPTION 'Required reward_rules rows are missing; approval aborted (fail-closed).';
   END IF;
 
   v_base_pool := CASE v_item.size
@@ -459,11 +464,27 @@ BEGIN
   END IF;
 
   v_is_first := NOT COALESCE(v_item.has_been_approved_once, false);
+  v_rules_active := v_rule_small.is_active
+    AND v_rule_medium.is_active
+    AND v_rule_large.is_active
+    AND v_rule_ontime.is_active;
+
+  IF NOT v_is_first THEN
+    v_reward_issued := false;
+    v_skip_reason := 'already_rewarded';
+  ELSIF NOT v_rules_active THEN
+    v_reward_issued := false;
+    v_skip_reason := 'rules_inactive';
+  ELSE
+    v_reward_issued := true;
+    v_skip_reason := NULL;
+  END IF;
+
   v_seq := COALESCE(v_item.approval_count, 0) + 1;
   v_submitted_ist := (v_item.submitted_for_review_at AT TIME ZONE 'Asia/Kolkata')::date;
   v_is_on_time := (v_item.due_date IS NOT NULL AND v_submitted_ist <= v_item.due_date);
 
-  IF v_is_first AND v_is_on_time THEN
+  IF v_reward_issued AND v_is_on_time THEN
     v_ontime_pool := v_rule_ontime.point_delta;
   END IF;
 
@@ -471,12 +492,12 @@ BEGIN
     id, item_id, approver_id, approver_name_snapshot,
     assignee_id_snapshot, created_by_snapshot, size_snapshot,
     due_date_snapshot, submitted_for_review_at_snapshot,
-    approved_at, approval_seq, is_first_approval, is_on_time, reward_issued
+    approved_at, approval_seq, is_first_approval, is_on_time, reward_issued, reward_skip_reason
   ) VALUES (
     v_event_id, v_item.id, v_uid, COALESCE(v_approver.full_name, 'Reviewer'),
     v_item.assignee_id, v_item.created_by, v_item.size,
     v_item.due_date, v_item.submitted_for_review_at,
-    v_now, v_seq, v_is_first, v_is_on_time, v_is_first
+    v_now, v_seq, v_is_first, v_is_on_time, v_reward_issued, v_skip_reason
   );
 
   INSERT INTO private._g5_approval_tx_locks (txid, item_id)
@@ -499,7 +520,7 @@ BEGIN
 
   DELETE FROM private._g5_approval_tx_locks WHERE txid = txid_current() AND item_id = v_item.id;
 
-  IF v_is_first THEN
+  IF v_reward_issued THEN
     IF v_item.created_by = v_item.assignee_id THEN
       INSERT INTO public.score_ledger (
         event_id, member_id, item_id, entry_type, point_delta,
@@ -617,8 +638,8 @@ BEGIN
 
   approval_event_id := v_event_id;
   item_id           := v_item.id;
-  reward_issued     := v_is_first;
-  base_points       := CASE WHEN v_is_first THEN v_base_pool ELSE 0 END;
+  reward_issued     := v_reward_issued;
+  base_points       := CASE WHEN v_reward_issued THEN v_base_pool ELSE 0 END;
   ontime_points     := v_ontime_pool;
   RETURN NEXT;
 END;

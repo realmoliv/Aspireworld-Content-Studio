@@ -496,6 +496,7 @@ export interface Database {
           is_first_approval: boolean;
           is_on_time: boolean;
           reward_issued: boolean;
+          reward_skip_reason: 'rules_inactive' | 'already_rewarded' | null;
         };
         Insert: never;
         Update: never;
