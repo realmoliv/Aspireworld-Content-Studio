@@ -5,6 +5,7 @@ import { toKolkataDate, type PerformanceViewerAuth } from '@/lib/performance';
 import {
   buildMemberAccountSummaries,
   extractRewardHistory,
+  getLatestMemberWeeklyStreak,
   type RewardRuleLikeRow,
 } from '@/lib/rewards';
 import type { UsePerformanceDataResult } from '@/hooks/usePerformanceData';
@@ -54,6 +55,7 @@ export function RewardsSection({ data, viewerAuth, selectedMemberId, setToast }:
 
   const canManageRules = viewerAuth.isAdmin || viewerAuth.isDemoMode;
   const memberNameById = new Map(data.members.map((m) => [m.id, m.full_name]));
+  const badgeDefById = new Map(data.badgeDefinitions.map((b) => [b.id, b]));
 
   const toggleRule = async (rule: RewardRuleLikeRow) => {
     if (!canManageRules || savingRuleId) return;
@@ -90,7 +92,7 @@ export function RewardsSection({ data, viewerAuth, selectedMemberId, setToast }:
           <span className="eyebrow">G5 REWARDS &amp; APPROVAL LEDGER</span>
           <h2>REWARDS VS PENALTIES</h2>
           <small className="g4-metric-detail">
-            On-time reward bonuses (+2 pts) are judged at review submission time in Asia/Kolkata (IST), separate from G4 delivery metrics. Weekly consistency streaks and badge awards are scheduled for the next phase.
+            On-time reward bonuses (+2 pts) are judged at review submission time in Asia/Kolkata (IST), separate from G4 delivery metrics. Weekly consistency streaks run Monday–Sunday (IST).
           </small>
         </div>
         <Pill>{effectiveRules.filter((r) => r.is_active).length} ACTIVE RULES</Pill>
@@ -109,22 +111,47 @@ export function RewardsSection({ data, viewerAuth, selectedMemberId, setToast }:
               {m.visibility === 'visible' && <Pill>{m.netPoints} NET PTS</Pill>}
             </div>
 
-            {m.visibility === 'visible' ? (
-              <div className="g5-rules-list">
-                <div className="g5-rule-row">
-                  <span>Rewards ({m.rewardCount})</span>
-                  <strong>+{m.rewardPoints} pts</strong>
+            {m.visibility === 'visible' ? (() => {
+              const streak = getLatestMemberWeeklyStreak(data.weeklyStreaks, m.memberId);
+              const activeBadges = data.memberBadges.filter((b) => b.member_id === m.memberId);
+              return (
+                <div className="g5-rules-list">
+                  <div className="g5-rule-row">
+                    <span>Rewards ({m.rewardCount})</span>
+                    <strong>+{m.rewardPoints} pts</strong>
+                  </div>
+                  <div className="g5-rule-row">
+                    <span>Penalties ({m.penaltyCount})</span>
+                    <strong>{m.penaltyPoints} pts</strong>
+                  </div>
+                  <div className="g5-rule-row">
+                    <span>Reversals &amp; Adjustments</span>
+                    <strong>{m.reversalPoints + m.adjustmentPoints} pts</strong>
+                  </div>
+                  <div className="g5-rule-row">
+                    <span>Weekly IST Streak</span>
+                    <strong>
+                      {streak.currentStreak} wk{streak.currentStreak === 1 ? '' : 's'}
+                      {streak.latestOutcome ? ` (${streak.latestOutcome})` : ''}
+                    </strong>
+                  </div>
+                  <div className="g5-badges">
+                    {activeBadges.length === 0 ? (
+                      <span className="perf-muted">No active badges yet.</span>
+                    ) : (
+                      activeBadges.map((b) => {
+                        const def = badgeDefById.get(b.badge_id);
+                        return (
+                          <span key={b.id} className="g5-badge-pill" title={def?.description || b.period_key}>
+                            {def?.title || b.period_key}
+                          </span>
+                        );
+                      })
+                    )}
+                  </div>
                 </div>
-                <div className="g5-rule-row">
-                  <span>Penalties ({m.penaltyCount})</span>
-                  <strong>{m.penaltyPoints} pts</strong>
-                </div>
-                <div className="g5-rule-row">
-                  <span>Reversals &amp; Adjustments</span>
-                  <strong>{m.reversalPoints + m.adjustmentPoints} pts</strong>
-                </div>
-              </div>
-            ) : (
+              );
+            })() : (
               <p className="perf-muted">Reward and penalty details are private to this member.</p>
             )}
           </div>

@@ -549,6 +549,32 @@ export interface Database {
         Update: never;
         Relationships: [];
       };
+      member_badge_revocations: {
+        Row: {
+          id: string;
+          member_badge_id: string;
+          revoked_by: string;
+          reason: string;
+          revoked_at: string;
+        };
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
+      member_weekly_streaks: {
+        Row: {
+          member_id: string;
+          week_start_ist: string;
+          outcome: 'qualify' | 'pause' | 'break' | 'pending';
+          streak_count: number;
+          is_finalized: boolean;
+          evaluation_version: number;
+          evaluated_at: string;
+        };
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
     };
     Views: {
       item_accountability_summary: {
@@ -574,6 +600,18 @@ export interface Database {
         };
         Relationships: [];
       };
+      active_member_badges: {
+        Row: {
+          id: string;
+          member_id: string;
+          badge_id: string;
+          period_key: string;
+          item_id: string | null;
+          metadata: Json;
+          awarded_at: string;
+        };
+        Relationships: [];
+      };
       member_score_totals: {
         Row: {
           member_id: string;
@@ -588,6 +626,14 @@ export interface Database {
       };
     };
     Functions: {
+      finalize_completed_weeks: {
+        Args: { p_member_id?: string | null };
+        Returns: number;
+      };
+      revoke_member_badge: {
+        Args: { p_member_badge_id: string; p_reason: string };
+        Returns: string;
+      };
       approve_item: {
         Args: { p_item_id: string };
         Returns: Array<{

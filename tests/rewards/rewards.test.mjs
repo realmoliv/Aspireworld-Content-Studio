@@ -4,6 +4,8 @@ import {
   buildMemberAccountSummaries,
   computeApprovalRewardAllocation,
   extractRewardHistory,
+  getLatestMemberWeeklyStreak,
+  isCompletionRewardLedgerEntry,
   isSubmissionOnTimeIst,
   splitRewardPool,
 } from '../../src/lib/rewards.ts';
@@ -88,4 +90,30 @@ test('buildMemberAccountSummaries separates rewards from penalties and hides all
   const history = extractRewardHistory(ledger);
   assert.equal(history.length, 3);
   assert.ok(history.every((h) => h.entry_type === 'reward'));
+});
+
+test('isCompletionRewardLedgerEntry accepts base assignee/solo only and excludes creator/ontime', () => {
+  assert.equal(isCompletionRewardLedgerEntry({ entry_type: 'reward', event_id: 'reward:base:1:assignee' }), true);
+  assert.equal(isCompletionRewardLedgerEntry({ entry_type: 'reward', event_id: 'reward:base:1:solo' }), true);
+  assert.equal(isCompletionRewardLedgerEntry({ entry_type: 'reward', event_id: 'reward:base:1:creator' }), false);
+  assert.equal(isCompletionRewardLedgerEntry({ entry_type: 'reward', event_id: 'reward:ontime:1:assignee' }), false);
+  assert.equal(isCompletionRewardLedgerEntry({ entry_type: 'reward', event_id: 'reward:ontime:1:solo' }), false);
+  assert.equal(isCompletionRewardLedgerEntry({ entry_type: 'penalty', event_id: 'reward:base:1:assignee' }), false);
+});
+
+test('getLatestMemberWeeklyStreak picks the newest IST week row for a member', () => {
+  const streak = getLatestMemberWeeklyStreak(
+    [
+      { member_id: 'u1', week_start_ist: '2026-11-23', outcome: 'qualify', streak_count: 1, is_finalized: true, evaluation_version: 1, evaluated_at: '' },
+      { member_id: 'u1', week_start_ist: '2026-11-30', outcome: 'qualify', streak_count: 2, is_finalized: false, evaluation_version: 2, evaluated_at: '' },
+      { member_id: 'u2', week_start_ist: '2026-11-30', outcome: 'break', streak_count: 0, is_finalized: true, evaluation_version: 3, evaluated_at: '' },
+    ],
+    'u1'
+  );
+  assert.deepEqual(streak, {
+    currentStreak: 2,
+    latestWeekIst: '2026-11-30',
+    latestOutcome: 'qualify',
+    isFinalized: false,
+  });
 });

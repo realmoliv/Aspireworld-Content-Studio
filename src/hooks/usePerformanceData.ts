@@ -15,6 +15,7 @@ import {
 import type {
   BadgeDefinitionLikeRow,
   MemberBadgeLikeRow,
+  MemberWeeklyStreakLikeRow,
   RewardRuleLikeRow,
 } from '@/lib/rewards';
 
@@ -44,6 +45,7 @@ export interface UsePerformanceDataResult {
   rewardRules: RewardRuleLikeRow[];
   badgeDefinitions: BadgeDefinitionLikeRow[];
   memberBadges: MemberBadgeLikeRow[];
+  weeklyStreaks: MemberWeeklyStreakLikeRow[];
   refresh: () => Promise<void>;
   loadMoreLedger: () => Promise<void>;
 }
@@ -248,6 +250,7 @@ export function usePerformanceData(
   const [rewardRules, setRewardRules] = useState<RewardRuleLikeRow[]>([]);
   const [badgeDefinitions, setBadgeDefinitions] = useState<BadgeDefinitionLikeRow[]>([]);
   const [memberBadges, setMemberBadges] = useState<MemberBadgeLikeRow[]>([]);
+  const [weeklyStreaks, setWeeklyStreaks] = useState<MemberWeeklyStreakLikeRow[]>([]);
 
   const mountedRef = useRef(true);
   const refreshSequencerRef = useRef(createRequestSequencer());
@@ -272,6 +275,7 @@ export function usePerformanceData(
     setRewardRules([]);
     setBadgeDefinitions([]);
     setMemberBadges([]);
+    setWeeklyStreaks([]);
     setAccountabilityAvailable(false);
     setHasMoreLedger(false);
     ledgerOffsetRef.current = 0;
@@ -305,6 +309,7 @@ export function usePerformanceData(
       setRewardRules(DEMO_REWARD_RULES);
       setBadgeDefinitions(DEMO_BADGE_DEFINITIONS);
       setMemberBadges(DEMO_MEMBER_BADGES);
+      setWeeklyStreaks([]);
       setAccountabilityAvailable(true);
       setHasMoreLedger(false);
       setStatus('ok');
@@ -364,12 +369,25 @@ export function usePerformanceData(
       const memberBadgesPromise = canQueryScores
         ? (() => {
             const q = supabase
-              .from('member_badges')
+              .from('active_member_badges')
               .select('id, member_id, badge_id, period_key, item_id, awarded_at')
               .order('awarded_at', { ascending: false });
             return viewerAuth.isEditor && viewerAuth.userId ? q.eq('member_id', viewerAuth.userId) : q;
           })()
         : Promise.resolve({ data: [] as MemberBadgeLikeRow[], error: null });
+
+      const weeklyStreaksPromise = canQueryScores
+        ? (async () => {
+            await supabase.rpc('finalize_completed_weeks', {
+              p_member_id: viewerAuth.isEditor && viewerAuth.userId ? viewerAuth.userId : null,
+            });
+            const q = supabase
+              .from('member_weekly_streaks')
+              .select('member_id, week_start_ist, outcome, streak_count, is_finalized, evaluation_version, evaluated_at')
+              .order('week_start_ist', { ascending: false });
+            return viewerAuth.isEditor && viewerAuth.userId ? q.eq('member_id', viewerAuth.userId) : q;
+          })()
+        : Promise.resolve({ data: [] as MemberWeeklyStreakLikeRow[], error: null });
 
       const [
         summaryRes,
@@ -380,6 +398,7 @@ export function usePerformanceData(
         rewardRulesRes,
         badgeDefsRes,
         memberBadgesRes,
+        weeklyStreaksRes,
       ] = await Promise.all([
         summaryPromise,
         totalsPromise,
@@ -389,6 +408,7 @@ export function usePerformanceData(
         rewardRulesPromise,
         badgeDefsPromise,
         memberBadgesPromise,
+        weeklyStreaksPromise,
       ]);
 
       if (!mountedRef.current || !refreshSequencerRef.current.isLatest(seqId)) return;
@@ -495,6 +515,7 @@ export function usePerformanceData(
       setRewardRules(!rewardRulesRes.error ? ((rewardRulesRes.data as RewardRuleLikeRow[]) || []) : []);
       setBadgeDefinitions(!badgeDefsRes.error ? ((badgeDefsRes.data as BadgeDefinitionLikeRow[]) || []) : []);
       setMemberBadges(!memberBadgesRes.error ? ((memberBadgesRes.data as MemberBadgeLikeRow[]) || []) : []);
+      setWeeklyStreaks(!weeklyStreaksRes.error ? ((weeklyStreaksRes.data as MemberWeeklyStreakLikeRow[]) || []) : []);
       setAccountabilityAvailable(true);
       setHasMoreLedger(hasMore);
       setStatus(rawSummaries.length === 0 && pageRows.length === 0 ? 'empty' : 'ok');
@@ -593,6 +614,7 @@ export function usePerformanceData(
     rewardRules,
     badgeDefinitions,
     memberBadges,
+    weeklyStreaks,
     refresh,
     loadMoreLedger,
   };

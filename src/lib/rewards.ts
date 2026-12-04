@@ -49,6 +49,23 @@ export interface MemberBadgeLikeRow {
   awarded_at: string;
 }
 
+export interface MemberWeeklyStreakLikeRow {
+  member_id: string;
+  week_start_ist: string;
+  outcome: 'qualify' | 'pause' | 'break' | 'pending' | string;
+  streak_count: number;
+  is_finalized: boolean;
+  evaluation_version: number;
+  evaluated_at: string;
+}
+
+export interface WeeklyStreakSummary {
+  currentStreak: number;
+  latestWeekIst: string | null;
+  latestOutcome: string | null;
+  isFinalized: boolean;
+}
+
 export interface RewardSplitResult {
   pool: number;
   isSolo: boolean;
@@ -137,6 +154,40 @@ export function isSubmissionOnTimeIst(
   const submittedIst = toKolkataDate(submittedForReviewAt);
   if (!submittedIst) return false;
   return submittedIst <= dueDate!.trim();
+}
+
+export function isCompletionRewardLedgerEntry(entry: { entry_type?: string | null; event_id?: string | null }): boolean {
+  if (entry.entry_type !== 'reward' || !entry.event_id) return false;
+  return (
+    entry.event_id.startsWith('reward:base:') &&
+    (entry.event_id.endsWith(':assignee') || entry.event_id.endsWith(':solo'))
+  );
+}
+
+export function getLatestMemberWeeklyStreak(
+  streaks: MemberWeeklyStreakLikeRow[],
+  memberId: string
+): WeeklyStreakSummary {
+  const rows = streaks
+    .filter((s) => s.member_id === memberId)
+    .sort((a, b) => b.week_start_ist.localeCompare(a.week_start_ist));
+
+  if (rows.length === 0) {
+    return {
+      currentStreak: 0,
+      latestWeekIst: null,
+      latestOutcome: null,
+      isFinalized: false,
+    };
+  }
+
+  const latest = rows[0];
+  return {
+    currentStreak: Number(latest.streak_count || 0),
+    latestWeekIst: latest.week_start_ist,
+    latestOutcome: latest.outcome,
+    isFinalized: Boolean(latest.is_finalized),
+  };
 }
 
 export function extractRewardHistory(ledgerEntries: LedgerEntryLikeRow[]): LedgerEntryLikeRow[] {
