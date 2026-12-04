@@ -514,11 +514,11 @@ BEGIN
         is_legacy_approved = false
     WHERE id = v_item.id;
   EXCEPTION WHEN OTHERS THEN
-    DELETE FROM private._g5_approval_tx_locks WHERE txid = txid_current() AND item_id = v_item.id;
+    DELETE FROM private._g5_approval_tx_locks l WHERE l.txid = txid_current() AND l.item_id = v_item.id;
     RAISE;
   END;
 
-  DELETE FROM private._g5_approval_tx_locks WHERE txid = txid_current() AND item_id = v_item.id;
+  DELETE FROM private._g5_approval_tx_locks l WHERE l.txid = txid_current() AND l.item_id = v_item.id;
 
   IF v_reward_issued THEN
     IF v_item.created_by = v_item.assignee_id THEN
