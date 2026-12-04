@@ -1,12 +1,12 @@
 # G5.1–G5.2 Verification Report
 
 **Branch:** `feat/g5-stage1-rewards`  
-**Verified Base Commit:** `056dcda` (parent `ac53f5f`)  
-**Fix Commits Applied in This Pass:**
+**Accepted Implementation Commit:** `d5c3d92` (verified clean base `056dcda`, parent `ac53f5f`)  
+**Fix Commits Applied in Verification Pass:**
 - `1d6c0f3` — `fix(rewards): allow shadow approval with reward_skip_reason='rules_inactive'`
 - `2001053` — `fix(items): reset status and approval metadata when duplicating items`
 - `4192bcf` — `fix(db): qualify _g5_approval_tx_locks alias in approve_item`
-- Final verification & report commit on `feat/g5-stage1-rewards` (see `git log -n 5 --oneline`)
+- `d5c3d92` — `test(rewards): add isolated Postgres live verification suite and report`
 
 ---
 
@@ -56,19 +56,37 @@ Executed via `node tests/db/run-g5-live.mjs` (`LIVE_EXIT:0`, ephemeral Lakebase 
 
 ---
 
-## 3. Rollback Diff & Shadow-Mode Edge Case
+## 3. Accepted G5.1 / G5.2 Behavior, Migration Requirements & Known Limitations
 
+### 3.1 Accepted G5.1 / G5.2 Behavior
+- **Approval Authority:** Only active `admin` or active `reviewer` profiles (`is_active = true`, `role IN ('admin', 'reviewer')`) may approve items via `approve_item(UUID)`, and never when `auth.uid() = assignee_id`.
+- **Required Item Size:** `items.size` is nullable with **no database `DEFAULT`**; existing rows remain `NULL` until edited, new item creation requires explicit `small`/`medium`/`large`, and `approve_item()` rejects `NULL` or invalid `size`.
+- **Reward Pools & 50/50 Split:** Base pools (`small=3`, `medium=5`, `large=8`) + separate on-time bonus (`+2` when `(submitted_for_review_at AT TIME ZONE 'Asia/Kolkata')::date <= due_date`); late completions earn full base points and `0` on-time bonus. Creator receives `floor(pool * 0.5)`, assignee receives the remainder; `created_by = assignee_id` issues one `:solo` payout.
+- **Permanent Idempotency & Accounting Separation:** `score_ledger.event_id` (`reward:base:<item_id>:...`, `reward:ontime:<item_id>:...`) and `has_been_approved_once` prevent duplicate payouts across reopens/retries. Rewards and penalties are displayed separately; reviewers see no scores.
+- **Grandfathering & Retention:** Pre-existing `Approved`, `Scheduled`, and `Posted` items are marked `has_been_approved_once = true` and `is_legacy_approved = true` with zero retroactive rewards, keeping `Scheduled -> Posted` functional. Draft items remain deletable; items with `item_approval_events`, `score_ledger`, `item_delay_events`, `item_delay_revisions`, or `member_badges` are blocked from deletion.
+
+### 3.2 Migration Requirements & Known Limitations
+- **Additive, DB-First Deployment:** `supabase/migrations/20261203000000_g5_rewards.sql` must be applied **before** deploying the frontend bundle. Post-activation rollback via `DROP TABLE ... CASCADE` is prohibited; use forward-fix migrations once real rewards exist.
+- **Known Limitations:**
+  - Live database checks ran on isolated Lakebase Postgres 17 (**not Supabase-verified**); production Supabase Auth/PostgREST/Realtime behavior and live row counts remain `UNVERIFIED` until production deployment.
+  - Weekly IST consistency streaks, `item_eligibility_snapshots`, `member_weekly_streaks`, and badge-awarding logic are deferred to G5.3.
+
+### 3.3 Operational Consequence of Approving Items While `reward_rules` Are Inactive
+- When `reward_rules` are inactive (`is_active = false`, e.g., during initial shadow deployment), `approve_item()` **never blocks approval**: the item transitions to `'Approved'`, `has_been_approved_once` is permanently set to `true`, and `item_approval_events` records `reward_issued = false` with `reward_skip_reason = 'rules_inactive'` and zero `score_ledger` rows.
+- **Operational Consequence:** Because the first-approval-only rule is permanent, **any item first approved while rules are inactive will not earn completion or on-time rewards later**—even if `reward_rules` are subsequently activated and the item is reopened and re-approved (`reward_issued = false`, `reward_skip_reason = 'already_rewarded'`). Admins must activate `reward_rules` before approving items intended to earn live points.
+
+### 3.4 Rollback Diff Summary
 - **Rollback Diff (`20261203000000_g5_rewards_rollback.sql`):** Verified 0 mismatches across `tables`, `columns`, `constraints`, `indexes`, `policies`, `grants`, `functions`, and `triggers` against the pre-G5 snapshot (`isolated Postgres, not Supabase-verified`).
-- **Shadow Edge Case Documented:** If an item is first approved while `reward_rules` are inactive (`reward_issued = false`, `reward_skip_reason = 'rules_inactive'`), `has_been_approved_once` becomes `true`. If that item is later reopened and re-approved after rules are activated, the first-approval-only rule still applies (`reward_issued = false`, `reward_skip_reason = 'already_rewarded'`, `0` retroactive rewards).
 
 ---
 
-## 4. `DECISION NEEDED` & `BLOCKED` Lists
+## 4. `DECISION NEEDED`, `BLOCKED` & Pre-Existing Migration Findings
 
-- **`DECISION NEEDED`:** None for Stage 1 (G5.1–G5.2). Weekly consistency streaks and badge-awarding logic remain deferred to the next phase.
+- **`DECISION NEEDED`:** None for Stage 1 (G5.1–G5.2).
 - **`BLOCKED` (Environment / Production-Only):**
-  1. **Live Supabase production verification (`UNVERIFIED`):** No production DB connection, `.env`, or `supabase` CLI was used; live Supabase-specific PostgREST/Auth/Realtime behavior and existing production row counts remain unverified until production deployment.
-  2. **Pre-existing `20261130000001_profile_avatars.sql` seed typo:** Statement #4 contains a 35-character UUID (`a4c145b3-08a8-4792-a105-c10432e58c6`). Left untouched as out-of-scope G1 file; `run-g5-live.mjs` applies its `ALTER TABLE` schema change and skips its seed `UPDATE`s.
+  1. **Live Supabase production verification (`UNVERIFIED`):** No production DB connection, `.env`, or `supabase` CLI was used.
+- **Separate Pre-Existing Migration Defect (Untouched):**
+  - `supabase/migrations/20261130000001_profile_avatars.sql` (statement #4) contains a pre-existing 35-character UUID typo (`a4c145b3-08a8-4792-a105-c10432e58c6`, missing 1 hex character) in a `WHERE id = ...::uuid` seed `UPDATE`. Per strict scope rules, this legacy migration was **not** modified; `tests/db/run-g5-live.mjs` applies its `ALTER TABLE` schema change and skips its seed `UPDATE`s.
 
 ---
 
