@@ -35,6 +35,7 @@ export function AddItemDrawer({
   onCreate,
 }: AddItemDrawerProps) {
   const [title, setTitle] = useState('');
+  const [size, setSize] = useState<'' | 'small' | 'medium' | 'large'>('');
   const [type, setType] = useState<ContentType>('Reel');
   const [pillar, setPillar] = useState<Pillar>('Proof');
   const [goal, setGoal] = useState('Build Trust');
@@ -58,6 +59,7 @@ export function AddItemDrawer({
   useEffect(() => {
     if (!open) return;
     setTitle(preset?.title && preset.title !== 'Untitled item' ? preset.title : '');
+    setSize((preset?.size as 'small' | 'medium' | 'large') || '');
     setType((preset?.type as ContentType) || 'Reel');
     setPillar((preset?.pillar as Pillar) || 'Proof');
     setGoal(preset?.goal || 'Build Trust');
@@ -85,6 +87,7 @@ export function AddItemDrawer({
       validateNewItemInput(
         {
           title,
+          size,
           type,
           pillar,
           goal,
@@ -102,6 +105,7 @@ export function AddItemDrawer({
       ),
     [
       title,
+      size,
       type,
       pillar,
       goal,
@@ -153,6 +157,7 @@ export function AddItemDrawer({
       await onCreate({
         ...(preset || {}),
         title: title.trim(),
+        size: size || undefined,
         type,
         pillar,
         goal,
@@ -366,6 +371,26 @@ export function AddItemDrawer({
               })()}
               {attemptedSubmit && validation.errors.assigneeId && (
                 <div className="field-error-msg">{validation.errors.assigneeId}</div>
+              )}
+            </Field>
+
+            <Field label="ITEM SIZE" required>
+              <Select
+                value={size}
+                disabled={isSubmitting}
+                onChange={(e) => {
+                  setSize(e.target.value as '' | 'small' | 'medium' | 'large');
+                  setSubmitError(null);
+                }}
+                className={attemptedSubmit && validation.errors.size ? 'input-error-danger' : ''}
+              >
+                <option value="">Select size...</option>
+                <option value="small">Small (3 pts pool)</option>
+                <option value="medium">Medium (5 pts pool)</option>
+                <option value="large">Large (8 pts pool)</option>
+              </Select>
+              {attemptedSubmit && validation.errors.size && (
+                <div className="field-error-msg">{validation.errors.size}</div>
               )}
             </Field>
 

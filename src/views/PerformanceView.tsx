@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Avatar, Button, Field, Input, Pill, SectionTitle, Select } from '@/components/ui';
 import { PerformanceAnalyticsSection } from '@/components/analytics/PerformanceAnalyticsSection';
+import { RewardsSection } from '@/components/rewards/RewardsSection';
 import { getTeamMemberAvatar, getUserDesignation } from '@/constants';
 import {
   buildHistoricalPerformance,
@@ -461,6 +462,14 @@ export function PerformanceView({ data, viewerAuth, onOpenItem, setToast, adminA
         members={data.members}
         accountabilityAvailable={data.accountabilityAvailable}
         selectedMemberId={selectedMemberId}
+      />
+
+      {/* G5 Rewards & Gamification */}
+      <RewardsSection
+        data={data}
+        viewerAuth={viewerAuth}
+        selectedMemberId={selectedMemberId}
+        setToast={setToast}
       />
 
       {/* Historical Performance & Ledger (hidden for reviewers) */}

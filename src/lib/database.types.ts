@@ -50,6 +50,14 @@ export interface Database {
           post_time: string;
           due_date: string | null;
           original_due_date: string | null;
+          size: 'small' | 'medium' | 'large' | null;
+          submitted_for_review_at: string | null;
+          approved_by: string | null;
+          approved_at: string | null;
+          has_been_approved_once: boolean;
+          approval_count: number;
+          current_approval_event_id: string | null;
+          is_legacy_approved: boolean;
           status: string;
           priority: string;
           brief: string;
@@ -74,6 +82,7 @@ export interface Database {
           post_time: string;
           due_date?: string | null;
           original_due_date?: string | null;
+          size?: 'small' | 'medium' | 'large' | null;
           status: string;
           priority: string;
           brief: string;
@@ -98,6 +107,7 @@ export interface Database {
           post_time?: string;
           due_date?: string | null;
           original_due_date?: string | null;
+          size?: 'small' | 'medium' | 'large' | null;
           status?: string;
           priority?: string;
           brief?: string;
@@ -470,6 +480,74 @@ export interface Database {
         };
         Relationships: [];
       };
+      item_approval_events: {
+        Row: {
+          id: string;
+          item_id: string;
+          approver_id: string;
+          approver_name_snapshot: string;
+          assignee_id_snapshot: string;
+          created_by_snapshot: string;
+          size_snapshot: 'small' | 'medium' | 'large';
+          due_date_snapshot: string | null;
+          submitted_for_review_at_snapshot: string;
+          approved_at: string;
+          approval_seq: number;
+          is_first_approval: boolean;
+          is_on_time: boolean;
+          reward_issued: boolean;
+        };
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
+      reward_rules: {
+        Row: {
+          id: string;
+          rule_key: 'base_small' | 'base_medium' | 'base_large' | 'ontime_bonus';
+          title: string;
+          point_delta: number;
+          description: string;
+          is_active: boolean;
+          created_by: string | null;
+          updated_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: never;
+        Update: {
+          is_active?: boolean;
+        };
+        Relationships: [];
+      };
+      badge_definitions: {
+        Row: {
+          id: string;
+          badge_key: 'first_on_time' | 'streak_5';
+          title: string;
+          description: string;
+          is_repeatable: boolean;
+          is_active: boolean;
+          created_at: string;
+        };
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
+      member_badges: {
+        Row: {
+          id: string;
+          member_id: string;
+          badge_id: string;
+          period_key: string;
+          item_id: string | null;
+          metadata: Json;
+          awarded_at: string;
+        };
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
     };
     Views: {
       item_accountability_summary: {
@@ -509,6 +587,16 @@ export interface Database {
       };
     };
     Functions: {
+      approve_item: {
+        Args: { p_item_id: string };
+        Returns: Array<{
+          approval_event_id: string;
+          item_id: string;
+          reward_issued: boolean;
+          base_points: number;
+          ontime_points: number;
+        }>;
+      };
       record_overdue_events: {
         Args: { p_as_of_date?: string | null };
         Returns: Array<{

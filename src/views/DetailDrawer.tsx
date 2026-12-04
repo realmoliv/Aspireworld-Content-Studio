@@ -42,6 +42,7 @@ interface DetailDrawerProps {
   teamMembers?: TeamMember[];
   onClose: () => void;
   onUpdate: (patch: Partial<Item>) => void;
+  onApprove?: () => Promise<void>;
   onCopy: (key: keyof Item['copy'], value: string) => void;
   onDuplicate: () => void;
   onDuplicateNext: () => void;
@@ -87,6 +88,7 @@ export function DetailDrawer({
   teamMembers = [],
   onClose,
   onUpdate,
+  onApprove,
   onCopy,
   onDuplicate,
   onDuplicateNext,
@@ -363,16 +365,58 @@ export function DetailDrawer({
                     );
                   })()}
                 </Field>
+                <Field label="ITEM SIZE" required>
+                  <Select
+                    value={item.size || ''}
+                    disabled={!canWrite}
+                    onChange={(e) =>
+                      canWrite &&
+                      onUpdate({
+                        size: (e.target.value || null) as 'small' | 'medium' | 'large' | null,
+                      })
+                    }
+                  >
+                    <option value="">Unset (required for approval)</option>
+                    <option value="small">Small (3 pts pool)</option>
+                    <option value="medium">Medium (5 pts pool)</option>
+                    <option value="large">Large (8 pts pool)</option>
+                  </Select>
+                </Field>
                 <Field label="STATUS">
                   <Select
                     value={item.status}
                     disabled={!canWrite}
-                    onChange={(e) => canWrite && onUpdate({ status: e.target.value as any })}
+                    onChange={(e) => {
+                      const nextStatus = e.target.value as any;
+                      if (nextStatus === 'Approved') {
+                        if (onApprove) void onApprove();
+                        else setToast('Use the Approve Item action to approve items.');
+                        return;
+                      }
+                      if (canWrite) onUpdate({ status: nextStatus });
+                    }}
                   >
                     {statuses.map((x) => (
-                      <option key={x}>{x}</option>
+                      <option key={x} disabled={x === 'Approved' && item.status !== 'Approved'}>
+                        {x}
+                      </option>
                     ))}
                   </Select>
+                  {item.status === 'In Review' &&
+                    (isAdmin || viewerRole?.isReviewer) &&
+                    onApprove && (
+                      <div style={{ marginTop: '8px' }}>
+                        <Button
+                          variant="primary"
+                          onClick={() => void onApprove()}
+                          disabled={Boolean(viewerRole?.userId && item.assigneeId === viewerRole.userId)}
+                        >
+                          {viewerRole?.userId && item.assigneeId === viewerRole.userId
+                            ? 'Self-Approval Prohibited'
+                            : 'Approve Item'}
+                        </Button>
+                      </div>
+                    )}
                 </Field>
                 <Field label="GOAL">
                   <Select

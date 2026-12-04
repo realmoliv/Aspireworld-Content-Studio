@@ -8,9 +8,10 @@ interface BoardViewProps {
   onOpen: (id: string) => void;
   onStatus: (id: string, status: Status) => void;
   canWrite?: boolean;
+  canApprove?: boolean;
 }
 
-export function BoardView({ items, onOpen, onStatus, canWrite = false }: BoardViewProps) {
+export function BoardView({ items, onOpen, onStatus, canWrite = false, canApprove = false }: BoardViewProps) {
   return (
     <>
       <SectionTitle
@@ -24,10 +25,16 @@ export function BoardView({ items, onOpen, onStatus, canWrite = false }: BoardVi
             className="board-column"
             key={status}
             onDragOver={(e) => {
-              if (canWrite) e.preventDefault();
+              if (canWrite || (canApprove && status === 'Approved')) e.preventDefault();
             }}
             onDrop={(e) => {
-              if (canWrite) onStatus(e.dataTransfer.getData('item-id'), status);
+              const itemId = e.dataTransfer.getData('item-id');
+              if (!itemId) return;
+              if (status === 'Approved' && canApprove) {
+                onStatus(itemId, status);
+              } else if (canWrite) {
+                onStatus(itemId, status);
+              }
             }}
           >
             <header>
@@ -41,9 +48,9 @@ export function BoardView({ items, onOpen, onStatus, canWrite = false }: BoardVi
                 .map((item) => (
                   <button
                     key={item.id}
-                    draggable={canWrite}
+                    draggable={canWrite || (canApprove && item.status === 'In Review')}
                     onDragStart={(e) => {
-                      if (!canWrite) {
+                      if (!(canWrite || (canApprove && item.status === 'In Review'))) {
                         e.preventDefault();
                         return;
                       }

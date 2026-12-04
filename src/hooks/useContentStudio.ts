@@ -33,6 +33,14 @@ export type Item = {
   date: string;
   time: string;
   status: Status;
+  size?: 'small' | 'medium' | 'large' | null;
+  submittedForReviewAt?: string | null;
+  approvedBy?: string | null;
+  approvedAt?: string | null;
+  hasBeenApprovedOnce?: boolean;
+  approvalCount?: number;
+  currentApprovalEventId?: string | null;
+  isLegacyApproved?: boolean;
   assignee: string;
   assigneeId?: string | null;
   priority: string;
@@ -274,6 +282,14 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
           date: row.post_date,
           time: (row.post_time || '18:30').slice(0, 5),
           status: row.status as Status,
+          size: (row.size as 'small' | 'medium' | 'large' | null) ?? null,
+          submittedForReviewAt: row.submitted_for_review_at ?? null,
+          approvedBy: row.approved_by ?? null,
+          approvedAt: row.approved_at ?? null,
+          hasBeenApprovedOnce: Boolean(row.has_been_approved_once),
+          approvalCount: Number(row.approval_count || 0),
+          currentApprovalEventId: row.current_approval_event_id ?? null,
+          isLegacyApproved: Boolean(row.is_legacy_approved),
           assignee: row.assignee?.full_name || '',
           assigneeId: row.assignee_id,
           priority: row.priority,
@@ -458,13 +474,20 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
   }, [userId, enabled, canAccessLeads, fetchItems, fetchTeamMembers]);
 
   // Mutations
-  const updateItem = async (id: string, patch: Partial<Item>) => {
-    if (!enabled || !canWrite) return;
+  const updateItem = async (id: string, patch: Partial<Item>): Promise<{ ok: boolean; error?: string }> => {
+    if (!enabled || !canWrite) {
+      return { ok: false, error: 'You do not have permission to edit items.' };
+    }
 
+    if (patch.status === 'Approved') {
+      return { ok: false, error: 'Items must be approved using the Approve action (approve_item RPC).' };
+    }
+
+    const previousItems = items;
     // Optimistic UI update
     setItems((curr) => curr.map((item) => (item.id === id ? { ...item, ...patch } : item)));
 
-    if (!isSupabaseConfigured) return;
+    if (!isSupabaseConfigured) return { ok: true };
 
     try {
       const dbPatch: any = {};
@@ -477,6 +500,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
       if (patch.date !== undefined) dbPatch.post_date = patch.date;
       if (patch.time !== undefined) dbPatch.post_time = patch.time;
       if (patch.status !== undefined) dbPatch.status = patch.status;
+      if (patch.size !== undefined) dbPatch.size = patch.size;
       if (patch.priority !== undefined) dbPatch.priority = patch.priority;
       if (patch.brief !== undefined) dbPatch.brief = patch.brief;
       if (patch.verifyDate !== undefined) dbPatch.verify_date = patch.verifyDate;
@@ -487,6 +511,8 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         const { error: updateErr } = await supabase.from('items').update(dbPatch).eq('id', id);
         if (updateErr) {
           console.error('Error updating item in Supabase:', updateErr);
+          setItems(previousItems);
+          return { ok: false, error: updateErr.message || 'Unable to update item.' };
         }
       }
 
@@ -623,8 +649,11 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
           }
         }
       }
-    } catch (err) {
+      return { ok: true };
+    } catch (err: any) {
       console.error('Error updating item in Supabase:', err);
+      setItems(previousItems);
+      return { ok: false, error: err?.message || 'Unable to update item.' };
     }
   };
 
@@ -703,6 +732,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
           post_date: next.date,
           post_time: next.time,
           due_date: next.dueDate || null,
+          size: next.size ?? null,
           status: next.status,
           priority: next.priority,
           brief: next.brief,
@@ -1092,6 +1122,38 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     dbTablesMissing,
     isLoaded,
     updateItem,
+    approveItem: async (
+      id: string
+    ): Promise<{ ok: boolean; error?: string; rewardIssued?: boolean; basePoints?: number; ontimePoints?: number }> => {
+      if (!enabled) return { ok: false, error: 'Authentication required to approve items.' };
+      if (!isSupabaseConfigured) {
+        setItems((curr) =>
+          curr.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  status: 'Approved',
+                  hasBeenApprovedOnce: true,
+                  approvalCount: (item.approvalCount || 0) + 1,
+                }
+              : item
+          )
+        );
+        return { ok: true, rewardIssued: true, basePoints: 0, ontimePoints: 0 };
+      }
+      const { data, error: rpcErr } = await supabase.rpc('approve_item', { p_item_id: id });
+      if (rpcErr) {
+        return { ok: false, error: rpcErr.message || 'Unable to approve item.' };
+      }
+      const row = Array.isArray(data) ? data[0] : data;
+      await fetchItems();
+      return {
+        ok: true,
+        rewardIssued: Boolean(row?.reward_issued),
+        basePoints: Number(row?.base_points || 0),
+        ontimePoints: Number(row?.ontime_points || 0),
+      };
+    },
     updateCopy,
     createItem,
     addComment,
