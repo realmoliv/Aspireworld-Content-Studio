@@ -1,0 +1,299 @@
+import { useMemo, useState } from 'react';
+import { Button, Pill, SectionTitle, Select } from '@/components/ui';
+import type { Item, TeamMember } from '@/types';
+import { getItemDelayBadge } from '@/lib/accountability';
+import { toKolkataDate } from '@/lib/performance';
+import {
+  selectMyWorkBuckets,
+  selectTeammateWorkload,
+  type ActivityEventRecord,
+} from '@/lib/collaboration';
+import type { UseActivityFeedResult } from '@/hooks/useActivityFeed';
+
+interface MyWorkViewProps {
+  items: Item[];
+  teamMembers: TeamMember[];
+  currentUserId: string | null;
+  canApprove: boolean;
+  isReviewer: boolean;
+  activityFeed: UseActivityFeedResult;
+  onOpenItem: (id: string) => void;
+}
+
+const EVENT_TYPE_OPTIONS = [
+  ['ALL', 'All activity types'],
+  ['item_created', 'Item created'],
+  ['item_status_changed', 'Status changed'],
+  ['item_assigned', 'Assigned / reassigned'],
+  ['item_overdue', 'Overdue detected'],
+  ['comment_added', 'Comment added'],
+  ['score_adjusted', 'Score adjusted'],
+] as const;
+
+export function MyWorkView({
+  items,
+  teamMembers,
+  currentUserId,
+  canApprove,
+  isReviewer,
+  activityFeed,
+  onOpenItem,
+}: MyWorkViewProps) {
+  const [selectedTeammateId, setSelectedTeammateId] = useState<string>(
+    () => teamMembers.find((m) => m.id !== currentUserId)?.id || teamMembers[0]?.id || ''
+  );
+
+  const buckets = useMemo(
+    () => selectMyWorkBuckets(items, { userId: currentUserId, canApprove }),
+    [items, currentUserId, canApprove]
+  );
+
+  const teammateWorkload = useMemo(
+    () => selectTeammateWorkload(items, selectedTeammateId),
+    [items, selectedTeammateId]
+  );
+
+  const entityOptions = useMemo(() => {
+    const base = [
+      ['ALL', 'All entities'],
+      ['item', 'Items'],
+      ['comment', 'Comments'],
+      ['asset', 'Assets'],
+    ];
+    if (!isReviewer) {
+      base.push(['lead', 'Leads'], ['system', 'System']);
+    }
+    return base;
+  }, [isReviewer]);
+
+  const renderItemList = (list: Item[], emptyText: string) => {
+    if (list.length === 0) {
+      return <p className="perf-muted">{emptyText}</p>;
+    }
+    return (
+      <div className="g6-list">
+        {list.slice(0, 12).map((item) => {
+          const delayBadge = getItemDelayBadge(item);
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className="g6-item-row"
+              onClick={() => onOpenItem(item.id)}
+            >
+              <div className="g6-item-main">
+                <strong>{item.title}</strong>
+                <small className="g4-metric-detail">
+                  {item.status} · Post {item.date}
+                  {item.dueDate ? ` · Due ${item.dueDate}` : ''}
+                </small>
+              </div>
+              <div className="g6-item-tags">
+                <Pill>{item.status.toUpperCase()}</Pill>
+                {delayBadge && (
+                  <span className={`delay-indicator-badge delay-indicator-${delayBadge.toLowerCase()}`}>
+                    {delayBadge}
+                  </span>
+                )}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
+
+  return (
+    <div className="perf-page">
+      <SectionTitle
+        eyebrow="COLLABORATION WORKSPACE"
+        title="MY WORK & TEAM ACTIVITY"
+        action={<Pill>{items.length} TOTAL ITEMS</Pill>}
+      />
+
+      {/* G6.1 My Work Buckets */}
+      <section className="perf-section" aria-label="My Work">
+        <div className="g6-grid">
+          <div className="g4-panel g6-card">
+            <div className="g4-panel-head">
+              <div>
+                <span className="eyebrow">OPEN ASSIGNMENTS</span>
+                <h3>ASSIGNED TO ME</h3>
+              </div>
+              <Pill>{buckets.assignedToMe.length}</Pill>
+            </div>
+            {renderItemList(buckets.assignedToMe, 'No open items assigned to you.')}
+          </div>
+
+          <div className="g4-panel g6-card">
+            <div className="g4-panel-head">
+              <div>
+                <span className="eyebrow">AUTHORED ITEMS</span>
+                <h3>CREATED BY ME</h3>
+              </div>
+              <Pill>{buckets.createdByMe.length}</Pill>
+            </div>
+            {renderItemList(buckets.createdByMe, 'No items created by you.')}
+          </div>
+
+          <div className="g4-panel g6-card">
+            <div className="g4-panel-head">
+              <div>
+                <span className="eyebrow">G1A / G3 OVERDUE TRACKING</span>
+                <h3>OVERDUE</h3>
+              </div>
+              <Pill>{buckets.overdue.length}</Pill>
+            </div>
+            {renderItemList(buckets.overdue, 'No overdue items right now.')}
+          </div>
+
+          {canApprove && (
+            <div className="g4-panel g6-card">
+              <div className="g4-panel-head">
+                <div>
+                  <span className="eyebrow">NON-SELF REVIEW QUEUE</span>
+                  <h3>AWAITING MY APPROVAL</h3>
+                </div>
+                <Pill>{buckets.awaitingApproval.length}</Pill>
+              </div>
+              {renderItemList(buckets.awaitingApproval, 'No items awaiting your approval.')}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* G6.1 Read-Only Team View (zero scores or ledger data) */}
+      <section className="perf-section" aria-label="Team View">
+        <div className="perf-section-head">
+          <div>
+            <span className="eyebrow">READ-ONLY WORKLOAD VIEW</span>
+            <h2>TEAM VIEW</h2>
+          </div>
+          <div className="g6-team-picker">
+            <Select
+              aria-label="Select teammate"
+              value={selectedTeammateId}
+              onChange={(e) => setSelectedTeammateId(e.target.value)}
+            >
+              {teamMembers.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.full_name}
+                </option>
+              ))}
+            </Select>
+          </div>
+        </div>
+
+        <div className="g4-panel">
+          <div className="g4-panel-head">
+            <div>
+              <span className="eyebrow">ASSIGNED OPEN WORK</span>
+              <h3>{teamMembers.find((m) => m.id === selectedTeammateId)?.full_name || 'Teammate'}</h3>
+            </div>
+            <div className="g6-item-tags">
+              <Pill>{teammateWorkload.openItems.length} OPEN</Pill>
+              <Pill>{teammateWorkload.overdueCount} OVERDUE</Pill>
+            </div>
+          </div>
+          {renderItemList(teammateWorkload.openItems, 'No open items assigned to this teammate.')}
+        </div>
+      </section>
+
+      {/* G6.1 Team Activity Feed */}
+      <section className="perf-section" aria-label="Team Activity Feed">
+        <div className="perf-section-head">
+          <div>
+            <span className="eyebrow">LIVE AUDIT STREAM</span>
+            <h2>TEAM ACTIVITY FEED</h2>
+          </div>
+          <Button variant="secondary" onClick={() => void activityFeed.refresh()}>
+            REFRESH
+          </Button>
+        </div>
+
+        <div className="g4-panel">
+          <div className="g6-feed-filters">
+            <Select
+              aria-label="Filter by member"
+              value={activityFeed.filters.actorId}
+              onChange={(e) =>
+                activityFeed.setFilters((prev) => ({ ...prev, actorId: e.target.value }))
+              }
+            >
+              <option value="ALL">All members</option>
+              {teamMembers.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.full_name}
+                </option>
+              ))}
+            </Select>
+
+            <Select
+              aria-label="Filter by activity type"
+              value={activityFeed.filters.eventType}
+              onChange={(e) =>
+                activityFeed.setFilters((prev) => ({ ...prev, eventType: e.target.value }))
+              }
+            >
+              {EVENT_TYPE_OPTIONS.map(([val, label]) => (
+                <option key={val} value={val}>
+                  {label}
+                </option>
+              ))}
+            </Select>
+
+            <Select
+              aria-label="Filter by entity type"
+              value={activityFeed.filters.entityType}
+              onChange={(e) =>
+                activityFeed.setFilters((prev) => ({ ...prev, entityType: e.target.value }))
+              }
+            >
+              {entityOptions.map(([val, label]) => (
+                <option key={val} value={val}>
+                  {label}
+                </option>
+              ))}
+            </Select>
+          </div>
+
+          {activityFeed.status === 'loading' ? (
+            <p className="perf-muted">Loading team activity...</p>
+          ) : activityFeed.status === 'schema_missing' ||
+            activityFeed.status === 'permission_denied' ||
+            activityFeed.status === 'network' ? (
+            <p className="perf-muted">{activityFeed.errorMessage || 'Activity feed unavailable.'}</p>
+          ) : activityFeed.events.length === 0 ? (
+            <p className="perf-muted">No matching activity events found.</p>
+          ) : (
+            <div className="g6-list">
+              {activityFeed.events.map((ev: ActivityEventRecord) => (
+                <div key={ev.id} className="g6-feed-row">
+                  <div>
+                    <strong>{ev.summary}</strong>
+                    <small className="g4-metric-detail">
+                      {ev.actor_name} · {toKolkataDate(ev.created_at) || ev.created_at.slice(0, 10)}
+                    </small>
+                  </div>
+                  <Pill>{ev.entity_type.toUpperCase()}</Pill>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {activityFeed.hasMore && (
+            <div style={{ marginTop: '12px' }}>
+              <Button
+                variant="secondary"
+                disabled={activityFeed.isLoadingMore}
+                onClick={() => void activityFeed.loadMore()}
+              >
+                {activityFeed.isLoadingMore ? 'Loading...' : 'Load more'}
+              </Button>
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
