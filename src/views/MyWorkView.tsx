@@ -5,6 +5,7 @@ import { getItemDelayBadge } from '@/lib/accountability';
 import { toKolkataDate } from '@/lib/performance';
 import {
   selectMyWorkBuckets,
+  selectTeamOverdueOverview,
   selectTeammateWorkload,
   type ActivityEventRecord,
 } from '@/lib/collaboration';
@@ -15,6 +16,7 @@ interface MyWorkViewProps {
   teamMembers: TeamMember[];
   currentUserId: string | null;
   canApprove: boolean;
+  isAdmin?: boolean;
   isReviewer: boolean;
   activityFeed: UseActivityFeedResult;
   onOpenItem: (id: string) => void;
@@ -35,6 +37,7 @@ export function MyWorkView({
   teamMembers,
   currentUserId,
   canApprove,
+  isAdmin = false,
   isReviewer,
   activityFeed,
   onOpenItem,
@@ -51,6 +54,11 @@ export function MyWorkView({
   const teammateWorkload = useMemo(
     () => selectTeammateWorkload(items, selectedTeammateId),
     [items, selectedTeammateId]
+  );
+
+  const teamOverdueOverview = useMemo(
+    () => selectTeamOverdueOverview(items, teamMembers, Boolean(isAdmin)),
+    [items, teamMembers, isAdmin]
   );
 
   const entityOptions = useMemo(() => {
@@ -161,6 +169,33 @@ export function MyWorkView({
           )}
         </div>
       </section>
+
+      {/* G6.1 Admin-Only Team Overdue Overview (separate from personal Overdue bucket) */}
+      {isAdmin && teamOverdueOverview && (
+        <section className="perf-section" aria-label="Team Overdue Overview">
+          <div className="perf-section-head">
+            <div>
+              <span className="eyebrow">ADMIN STUDIO-WIDE TRACKING</span>
+              <h2>TEAM OVERDUE OVERVIEW</h2>
+            </div>
+            <Pill>{teamOverdueOverview.totalOverdue} TEAM OVERDUE</Pill>
+          </div>
+          <div className="g4-panel">
+            {teamOverdueOverview.byAssignee.length === 0 ? (
+              <p className="perf-muted">No overdue items across the team right now.</p>
+            ) : (
+              <div className="g6-list">
+                {teamOverdueOverview.byAssignee.map((group) => (
+                  <div key={group.memberId || 'unassigned'} className="g6-feed-row">
+                    <strong>{group.name}</strong>
+                    <Pill>{group.count} OVERDUE</Pill>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* G6.1 Read-Only Team View (zero scores or ledger data) */}
       <section className="perf-section" aria-label="Team View">

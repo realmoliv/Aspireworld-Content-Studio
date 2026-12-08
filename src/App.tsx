@@ -714,6 +714,7 @@ function ContentStudioApp() {
                 teamMembers={studio.teamMembers}
                 currentUserId={user?.id ?? null}
                 canApprove={isAdmin || performanceViewerAuth.isReviewer}
+                isAdmin={isAdmin}
                 isReviewer={performanceViewerAuth.isReviewer}
                 activityFeed={activityFeed}
                 onOpenItem={handleOpenItem}

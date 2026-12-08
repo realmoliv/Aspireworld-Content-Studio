@@ -6,6 +6,7 @@ import {
   filterActivityEventsForViewer,
   prependRealtimeActivityEvent,
   selectMyWorkBuckets,
+  selectTeamOverdueOverview,
   selectTeammateWorkload,
 } from '../../src/lib/collaboration.ts';
 import { classifyFetchError } from '../../src/lib/performance.ts';
@@ -43,6 +44,28 @@ test('selectTeammateWorkload counts open assigned items and overdue count withou
   assert.deepEqual(workload.openItems.map((i) => i.id), ['1', '3']);
   assert.equal(workload.overdueCount, 1);
   assert.deepEqual(selectTeammateWorkload(items, ''), { openItems: [], overdueCount: 0 });
+});
+
+test('selectTeamOverdueOverview aggregates studio-wide overdue by assignee for admin and returns null for non-admin', () => {
+  const members = [
+    { id: 'u1', full_name: 'Avani' },
+    { id: 'u2', full_name: 'Sanchit' },
+  ];
+  const items = [
+    { id: '1', title: 'A', status: 'Briefed', date: '2026-12-10', assigneeId: 'u1', isOverdue: true },
+    { id: '2', title: 'B', status: 'In Review', date: '2026-12-10', assigneeId: 'u2', isOverdue: true },
+    { id: '3', title: 'C', status: 'In Design/Edit', date: '2026-12-10', assigneeId: 'u2', isOverdue: true },
+    { id: '4', title: 'D', status: 'Posted', date: '2026-12-10', assigneeId: 'u1', isOverdue: true },
+    { id: '5', title: 'E', status: 'Briefed', date: '2026-12-10', assigneeId: 'u1', isOverdue: false },
+  ];
+
+  assert.equal(selectTeamOverdueOverview(items, members, false), null);
+  const adminOverview = selectTeamOverdueOverview(items, members, true);
+  assert.equal(adminOverview?.totalOverdue, 3);
+  assert.deepEqual(adminOverview?.byAssignee, [
+    { memberId: 'u2', name: 'Sanchit', count: 2 },
+    { memberId: 'u1', name: 'Avani', count: 1 },
+  ]);
 });
 
 test('filterActivityEventsForViewer and prependRealtimeActivityEvent enforce reviewer gating and dedup', () => {

@@ -95,6 +95,51 @@ export function selectTeammateWorkload<T extends MyWorkItemLike>(
   return { openItems, overdueCount };
 }
 
+export interface TeamOverdueAssigneeGroup {
+  memberId: string | null;
+  name: string;
+  count: number;
+}
+
+export interface TeamOverdueOverview {
+  totalOverdue: number;
+  byAssignee: TeamOverdueAssigneeGroup[];
+}
+
+export function selectTeamOverdueOverview<T extends MyWorkItemLike>(
+  items: T[],
+  members: Array<{ id: string; full_name: string }>,
+  isAdmin: boolean
+): TeamOverdueOverview | null {
+  if (!isAdmin) return null;
+
+  const memberNameById = new Map(members.map((m) => [m.id, m.full_name]));
+  const counts = new Map<string, TeamOverdueAssigneeGroup>();
+  let totalOverdue = 0;
+
+  for (const item of items) {
+    if (COMPLETED_OR_CLOSED_STATUSES.has(item.status) || !Boolean(item.isOverdue)) continue;
+    totalOverdue += 1;
+    const key = item.assigneeId || '__unassigned__';
+    const existing = counts.get(key);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      counts.set(key, {
+        memberId: item.assigneeId || null,
+        name: item.assigneeId ? (memberNameById.get(item.assigneeId) || item.assignee || 'Assigned Member') : 'Unassigned',
+        count: 1,
+      });
+    }
+  }
+
+  const byAssignee = Array.from(counts.values()).sort(
+    (a, b) => b.count - a.count || a.name.localeCompare(b.name)
+  );
+
+  return { totalOverdue, byAssignee };
+}
+
 export function isActivityVisibleToViewer(
   event: Pick<ActivityEventRecord, 'entity_type'>,
   isReviewer: boolean
