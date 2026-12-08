@@ -64,8 +64,8 @@ export function selectMyWorkBuckets<T extends MyWorkItemLike>(
     if (uid && item.createdBy === uid) {
       createdByMe.push(item);
     }
-    // Reuse existing G1a/G3 overdue flag strictly; never re-derive client-side.
-    if (Boolean(item.isOverdue)) {
+    // Reuse existing G1a/G3 overdue flag strictly; personal Overdue bucket is scoped to current user's open assignments.
+    if (uid && isOpen && item.assigneeId === uid && Boolean(item.isOverdue)) {
       overdue.push(item);
     }
     if (

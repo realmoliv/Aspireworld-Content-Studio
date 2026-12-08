@@ -15,18 +15,20 @@ test('selectMyWorkBuckets groups assigned, created, overdue (G1a flag), and non-
     { id: '1', title: 'Open Assigned', status: 'In Design/Edit', date: '2026-12-10', assigneeId: 'u1', createdBy: 'u2', isOverdue: true },
     { id: '2', title: 'Created & Approved', status: 'Approved', date: '2026-12-09', assigneeId: 'u2', createdBy: 'u1', isOverdue: false },
     { id: '3', title: 'Own In Review', status: 'In Review', date: '2026-12-11', assigneeId: 'u1', createdBy: 'u2', isOverdue: false },
-    { id: '4', title: 'Peer In Review', status: 'In Review', date: '2026-12-12', assigneeId: 'u2', createdBy: 'u3', isOverdue: false },
+    { id: '4', title: 'Peer In Review', status: 'In Review', date: '2026-12-12', assigneeId: 'u2', createdBy: 'u3', isOverdue: true },
   ];
 
   const reviewerBuckets = selectMyWorkBuckets(items, { userId: 'u1', canApprove: true });
   assert.deepEqual(reviewerBuckets.assignedToMe.map((i) => i.id), ['1', '3']);
   assert.deepEqual(reviewerBuckets.createdByMe.map((i) => i.id), ['2']);
+  // Personal overdue includes u1's overdue open assignment (#1), excludes non-overdue (#3) and u2's overdue (#4)
   assert.deepEqual(reviewerBuckets.overdue.map((i) => i.id), ['1']);
   // Reviewer/Admin must NOT see own In Review item (#3) in awaitingApproval
   assert.deepEqual(reviewerBuckets.awaitingApproval.map((i) => i.id), ['4']);
 
   const editorBuckets = selectMyWorkBuckets(items, { userId: 'u1', canApprove: false });
   assert.equal(editorBuckets.awaitingApproval.length, 0);
+  assert.deepEqual(editorBuckets.overdue.map((i) => i.id), ['1']);
 });
 
 test('selectTeammateWorkload counts open assigned items and overdue count without scores', () => {
