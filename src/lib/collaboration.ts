@@ -1,0 +1,144 @@
+export interface MyWorkItemLike {
+  id: string;
+  title: string;
+  status: string;
+  date: string;
+  dueDate?: string | null;
+  assignee?: string;
+  assigneeId?: string | null;
+  createdBy?: string | null;
+  isOverdue?: boolean;
+  isExcused?: boolean;
+  size?: 'small' | 'medium' | 'large' | null;
+}
+
+export interface MyWorkBuckets<T extends MyWorkItemLike = MyWorkItemLike> {
+  assignedToMe: T[];
+  createdByMe: T[];
+  overdue: T[];
+  awaitingApproval: T[];
+}
+
+export interface TeammateWorkloadSummary<T extends MyWorkItemLike = MyWorkItemLike> {
+  openItems: T[];
+  overdueCount: number;
+}
+
+export interface ActivityEventRecord {
+  id: string;
+  event_type: string;
+  entity_type: 'item' | 'lead' | 'comment' | 'asset' | 'system' | string;
+  entity_id: string;
+  actor_id: string | null;
+  actor_name: string;
+  summary: string;
+  metadata?: Record<string, unknown>;
+  dedup_key?: string | null;
+  created_at: string;
+}
+
+export interface ActivityFeedFilters {
+  actorId: string;
+  eventType: string;
+  entityType: string;
+}
+
+const COMPLETED_OR_CLOSED_STATUSES = new Set(['Approved', 'Scheduled', 'Posted', 'Cancelled']);
+export const REVIEWER_ALLOWED_ENTITY_TYPES = ['item', 'asset', 'comment'] as const;
+
+export function selectMyWorkBuckets<T extends MyWorkItemLike>(
+  items: T[],
+  options: { userId?: string | null; canApprove: boolean }
+): MyWorkBuckets<T> {
+  const uid = options.userId || null;
+  const assignedToMe: T[] = [];
+  const createdByMe: T[] = [];
+  const overdue: T[] = [];
+  const awaitingApproval: T[] = [];
+
+  for (const item of items) {
+    const isOpen = !COMPLETED_OR_CLOSED_STATUSES.has(item.status);
+    if (uid && isOpen && item.assigneeId === uid) {
+      assignedToMe.push(item);
+    }
+    if (uid && item.createdBy === uid) {
+      createdByMe.push(item);
+    }
+    // Reuse existing G1a/G3 overdue flag strictly; never re-derive client-side.
+    if (Boolean(item.isOverdue)) {
+      overdue.push(item);
+    }
+    if (
+      options.canApprove &&
+      item.status === 'In Review' &&
+      Boolean(item.assigneeId) &&
+      (!uid || item.assigneeId !== uid)
+    ) {
+      awaitingApproval.push(item);
+    }
+  }
+
+  return { assignedToMe, createdByMe, overdue, awaitingApproval };
+}
+
+export function selectTeammateWorkload<T extends MyWorkItemLike>(
+  items: T[],
+  memberId: string
+): TeammateWorkloadSummary<T> {
+  if (!memberId) {
+    return { openItems: [], overdueCount: 0 };
+  }
+  const openItems = items.filter(
+    (item) => item.assigneeId === memberId && !COMPLETED_OR_CLOSED_STATUSES.has(item.status)
+  );
+  const overdueCount = openItems.filter((item) => Boolean(item.isOverdue)).length;
+  return { openItems, overdueCount };
+}
+
+export function isActivityVisibleToViewer(
+  event: Pick<ActivityEventRecord, 'entity_type'>,
+  isReviewer: boolean
+): boolean {
+  if (!isReviewer) return true;
+  return (REVIEWER_ALLOWED_ENTITY_TYPES as readonly string[]).includes(event.entity_type);
+}
+
+export function matchesActivityFilters(
+  event: ActivityEventRecord,
+  filters: ActivityFeedFilters
+): boolean {
+  if (filters.actorId !== 'ALL' && event.actor_id !== filters.actorId) return false;
+  if (filters.eventType !== 'ALL' && event.event_type !== filters.eventType) return false;
+  if (filters.entityType !== 'ALL' && event.entity_type !== filters.entityType) return false;
+  return true;
+}
+
+export function filterActivityEventsForViewer(
+  events: ActivityEventRecord[],
+  isReviewer: boolean,
+  filters: ActivityFeedFilters
+): ActivityEventRecord[] {
+  return events.filter(
+    (e) => isActivityVisibleToViewer(e, isReviewer) && matchesActivityFilters(e, filters)
+  );
+}
+
+export function buildKeysetCursorFilter(cursorCreatedAt: string, cursorId: string): string {
+  return `created_at.lt.${cursorCreatedAt},and(created_at.eq.${cursorCreatedAt},id.lt.${cursorId})`;
+}
+
+export function prependRealtimeActivityEvent(
+  prev: ActivityEventRecord[],
+  incoming: ActivityEventRecord,
+  isReviewer: boolean,
+  filters: ActivityFeedFilters,
+  maxItems = 100
+): ActivityEventRecord[] {
+  if (!isActivityVisibleToViewer(incoming, isReviewer) || !matchesActivityFilters(incoming, filters)) {
+    return prev;
+  }
+  if (prev.some((e) => e.id === incoming.id || (incoming.dedup_key && e.dedup_key === incoming.dedup_key))) {
+    return prev;
+  }
+  return [incoming, ...prev].slice(0, maxItems);
+}
