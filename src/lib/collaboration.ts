@@ -232,3 +232,15 @@ export function mergeActivityPage(
     nextCursor,
   };
 }
+
+export function sliceBucketItems<T>(
+  list: T[],
+  limit = 12
+): { visible: T[]; overflowCount: number } {
+  const safeLimit = Math.max(0, limit);
+  const visible = list.slice(0, safeLimit);
+  return {
+    visible,
+    overflowCount: Math.max(0, list.length - visible.length),
+  };
+}

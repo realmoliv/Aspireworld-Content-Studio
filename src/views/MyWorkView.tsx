@@ -8,6 +8,7 @@ import {
   selectMyWorkBuckets,
   selectTeamOverdueOverview,
   selectTeammateWorkload,
+  sliceBucketItems,
   type ActivityEventRecord,
 } from '@/lib/collaboration';
 import type { UseActivityFeedResult } from '@/hooks/useActivityFeed';
@@ -82,9 +83,10 @@ export function MyWorkView({
     if (list.length === 0) {
       return <p className="perf-muted">{emptyText}</p>;
     }
+    const { visible, overflowCount } = sliceBucketItems(list, 12);
     return (
       <div className="g6-list">
-        {list.slice(0, 12).map((item) => {
+        {visible.map((item) => {
           const delayBadge = getItemDelayBadge(item);
           return (
             <button
@@ -111,6 +113,11 @@ export function MyWorkView({
             </button>
           );
         })}
+        {overflowCount > 0 && (
+          <p className="perf-muted" style={{ marginTop: '4px' }}>
+            +{overflowCount} more
+          </p>
+        )}
       </div>
     );
   };
