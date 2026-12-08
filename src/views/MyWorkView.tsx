@@ -4,6 +4,7 @@ import type { Item, TeamMember } from '@/types';
 import { getItemDelayBadge } from '@/lib/accountability';
 import { toKolkataDate } from '@/lib/performance';
 import {
+  resolveEffectiveTeammateId,
   selectMyWorkBuckets,
   selectTeamOverdueOverview,
   selectTeammateWorkload,
@@ -42,8 +43,11 @@ export function MyWorkView({
   activityFeed,
   onOpenItem,
 }: MyWorkViewProps) {
-  const [selectedTeammateId, setSelectedTeammateId] = useState<string>(
-    () => teamMembers.find((m) => m.id !== currentUserId)?.id || teamMembers[0]?.id || ''
+  const [selectedTeammateId, setSelectedTeammateId] = useState<string>('');
+
+  const effectiveTeammateId = useMemo(
+    () => resolveEffectiveTeammateId(selectedTeammateId, teamMembers, currentUserId),
+    [selectedTeammateId, teamMembers, currentUserId]
   );
 
   const buckets = useMemo(
@@ -52,8 +56,8 @@ export function MyWorkView({
   );
 
   const teammateWorkload = useMemo(
-    () => selectTeammateWorkload(items, selectedTeammateId),
-    [items, selectedTeammateId]
+    () => selectTeammateWorkload(items, effectiveTeammateId),
+    [items, effectiveTeammateId]
   );
 
   const teamOverdueOverview = useMemo(
@@ -207,14 +211,18 @@ export function MyWorkView({
           <div className="g6-team-picker">
             <Select
               aria-label="Select teammate"
-              value={selectedTeammateId}
+              value={effectiveTeammateId}
               onChange={(e) => setSelectedTeammateId(e.target.value)}
             >
-              {teamMembers.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.full_name}
-                </option>
-              ))}
+              {teamMembers.length === 0 ? (
+                <option value="">No team members</option>
+              ) : (
+                teamMembers.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.full_name}
+                  </option>
+                ))
+              )}
             </Select>
           </div>
         </div>
@@ -223,7 +231,7 @@ export function MyWorkView({
           <div className="g4-panel-head">
             <div>
               <span className="eyebrow">ASSIGNED OPEN WORK</span>
-              <h3>{teamMembers.find((m) => m.id === selectedTeammateId)?.full_name || 'Teammate'}</h3>
+              <h3>{teamMembers.find((m) => m.id === effectiveTeammateId)?.full_name || 'Teammate'}</h3>
             </div>
             <div className="g6-item-tags">
               <Pill>{teammateWorkload.openItems.length} OPEN</Pill>

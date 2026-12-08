@@ -5,6 +5,7 @@ import {
   buildKeysetCursorFilter,
   filterActivityEventsForViewer,
   prependRealtimeActivityEvent,
+  resolveEffectiveTeammateId,
   selectMyWorkBuckets,
   selectTeamOverdueOverview,
   selectTeammateWorkload,
@@ -44,6 +45,18 @@ test('selectTeammateWorkload counts open assigned items and overdue count withou
   assert.deepEqual(workload.openItems.map((i) => i.id), ['1', '3']);
   assert.equal(workload.overdueCount, 1);
   assert.deepEqual(selectTeammateWorkload(items, ''), { openItems: [], overdueCount: 0 });
+});
+
+test('resolveEffectiveTeammateId handles async load, preserved selection, removed member, self-only, and empty team', () => {
+  assert.equal(resolveEffectiveTeammateId('', [], 'u1'), '');
+  // After async teamMembers load, picks first non-self teammate
+  assert.equal(resolveEffectiveTeammateId('', [{ id: 'u1' }, { id: 'u2' }, { id: 'u3' }], 'u1'), 'u2');
+  // Preserves valid user selection
+  assert.equal(resolveEffectiveTeammateId('u3', [{ id: 'u1' }, { id: 'u2' }, { id: 'u3' }], 'u1'), 'u3');
+  // Falls back if previously selected member disappears
+  assert.equal(resolveEffectiveTeammateId('u99', [{ id: 'u1' }, { id: 'u2' }], 'u1'), 'u2');
+  // Falls back to current user if only current user exists
+  assert.equal(resolveEffectiveTeammateId('', [{ id: 'u1' }], 'u1'), 'u1');
 });
 
 test('selectTeamOverdueOverview aggregates studio-wide overdue by assignee for admin and returns null for non-admin', () => {

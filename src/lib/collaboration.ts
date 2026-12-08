@@ -81,6 +81,18 @@ export function selectMyWorkBuckets<T extends MyWorkItemLike>(
   return { assignedToMe, createdByMe, overdue, awaitingApproval };
 }
 
+export function resolveEffectiveTeammateId(
+  selectedTeammateId: string,
+  members: Array<{ id: string }>,
+  currentUserId?: string | null
+): string {
+  if (members.length === 0) return '';
+  if (selectedTeammateId && members.some((m) => m.id === selectedTeammateId)) {
+    return selectedTeammateId;
+  }
+  return members.find((m) => m.id !== currentUserId)?.id || members[0]?.id || '';
+}
+
 export function selectTeammateWorkload<T extends MyWorkItemLike>(
   items: T[],
   memberId: string
