@@ -4,11 +4,13 @@ import fs from 'node:fs';
 import {
   buildKeysetCursorFilter,
   filterActivityEventsForViewer,
+  mergeActivityPage,
   prependRealtimeActivityEvent,
   resolveEffectiveTeammateId,
   selectMyWorkBuckets,
   selectTeamOverdueOverview,
   selectTeammateWorkload,
+  sliceBucketItems,
 } from '../../src/lib/collaboration.ts';
 import { classifyFetchError } from '../../src/lib/performance.ts';
 
@@ -122,4 +124,92 @@ test('useActivityFeed restricts reviewer queries client-side and cleans up Realt
   const hookSrc = fs.readFileSync(new URL('../../src/hooks/useActivityFeed.ts', import.meta.url), 'utf8');
   assert.match(hookSrc, /if\s*\(isReviewer\)\s*\{\s*query\s*=\s*query\.in\('entity_type',\s*\[\.\.\.REVIEWER_ALLOWED_ENTITY_TYPES\]\)/);
   assert.match(hookSrc, /supabase\.removeChannel\(channel\)/);
+  assert.match(hookSrc, /loadMoreLockRef\.current/);
+  assert.match(hookSrc, /Unable to load more activity events\./);
+});
+
+test('filterActivityEventsForViewer filters by actorId, eventType, and entityType', () => {
+  const events = [
+    { id: '1', event_type: 'item_created', entity_type: 'item', entity_id: 'i1', actor_id: 'u1', actor_name: 'A', summary: 'S1', created_at: '2026-12-08T10:00:00Z' },
+    { id: '2', event_type: 'comment_added', entity_type: 'comment', entity_id: 'c1', actor_id: 'u2', actor_name: 'B', summary: 'S2', created_at: '2026-12-08T09:00:00Z' },
+    { id: '3', event_type: 'item_created', entity_type: 'item', entity_id: 'i2', actor_id: 'u2', actor_name: 'B', summary: 'S3', created_at: '2026-12-08T08:00:00Z' },
+  ];
+
+  assert.deepEqual(
+    filterActivityEventsForViewer(events, false, { actorId: 'u2', eventType: 'ALL', entityType: 'ALL' }).map((e) => e.id),
+    ['2', '3']
+  );
+  assert.deepEqual(
+    filterActivityEventsForViewer(events, false, { actorId: 'ALL', eventType: 'item_created', entityType: 'ALL' }).map((e) => e.id),
+    ['1', '3']
+  );
+  assert.deepEqual(
+    filterActivityEventsForViewer(events, false, { actorId: 'ALL', eventType: 'ALL', entityType: 'comment' }).map((e) => e.id),
+    ['2']
+  );
+  assert.deepEqual(
+    filterActivityEventsForViewer(events, false, { actorId: 'u2', eventType: 'item_created', entityType: 'item' }).map((e) => e.id),
+    ['3']
+  );
+});
+
+test('prependRealtimeActivityEvent deduplicates by dedup_key and enforces maxItems cap', () => {
+  const filters = { actorId: 'ALL', eventType: 'ALL', entityType: 'ALL' };
+  const initial = [
+    { id: 'e1', event_type: 'item_created', entity_type: 'item', entity_id: 'i1', actor_id: 'u1', actor_name: 'A', summary: 'S1', created_at: '2026-12-08T10:00:00Z', dedup_key: 'dk-1' },
+    { id: 'e2', event_type: 'item_created', entity_type: 'item', entity_id: 'i2', actor_id: 'u1', actor_name: 'A', summary: 'S2', created_at: '2026-12-08T09:00:00Z', dedup_key: 'dk-2' },
+  ];
+
+  // Different id but matching dedup_key is ignored
+  const afterDedupKey = prependRealtimeActivityEvent(
+    initial,
+    { id: 'e3', event_type: 'item_created', entity_type: 'item', entity_id: 'i1', actor_id: 'u1', actor_name: 'A', summary: 'S1', created_at: '2026-12-08T10:01:00Z', dedup_key: 'dk-1' },
+    false,
+    filters,
+    2
+  );
+  assert.deepEqual(afterDedupKey.map((e) => e.id), ['e1', 'e2']);
+
+  // New event prepends and respects maxItems=2
+  const afterCap = prependRealtimeActivityEvent(
+    initial,
+    { id: 'e4', event_type: 'item_created', entity_type: 'item', entity_id: 'i4', actor_id: 'u1', actor_name: 'A', summary: 'S4', created_at: '2026-12-08T11:00:00Z', dedup_key: 'dk-4' },
+    false,
+    filters,
+    2
+  );
+  assert.deepEqual(afterCap.map((e) => e.id), ['e4', 'e1']);
+});
+
+test('mergeActivityPage computes hasMore, nextCursor, and deduplicates by id and dedup_key', () => {
+  const existing = [
+    { id: 'e1', event_type: 'item_created', entity_type: 'item', entity_id: 'i1', actor_id: 'u1', actor_name: 'A', summary: 'S1', created_at: '2026-12-08T10:00:00Z', dedup_key: 'dk-1' },
+  ];
+  const incoming = [
+    { id: 'e1', event_type: 'item_created', entity_type: 'item', entity_id: 'i1', actor_id: 'u1', actor_name: 'A', summary: 'S1', created_at: '2026-12-08T10:00:00Z', dedup_key: 'dk-1' },
+    { id: 'e2-dup', event_type: 'item_created', entity_type: 'item', entity_id: 'i1', actor_id: 'u1', actor_name: 'A', summary: 'S1', created_at: '2026-12-08T09:30:00Z', dedup_key: 'dk-1' },
+    { id: 'e2', event_type: 'item_created', entity_type: 'item', entity_id: 'i2', actor_id: 'u1', actor_name: 'A', summary: 'S2', created_at: '2026-12-08T09:00:00Z', dedup_key: 'dk-2' },
+    { id: 'e3', event_type: 'item_created', entity_type: 'item', entity_id: 'i3', actor_id: 'u1', actor_name: 'A', summary: 'S3', created_at: '2026-12-08T08:00:00Z', dedup_key: 'dk-3' },
+  ];
+
+  // With pageSize = 3 and 4 incoming rows, hasMore is true and only first 3 are considered
+  const page = mergeActivityPage(existing, incoming, 3);
+  assert.equal(page.hasMore, true);
+  assert.deepEqual(page.nextCursor, { createdAt: '2026-12-08T09:00:00Z', id: 'e2' });
+  assert.deepEqual(page.events.map((e) => e.id), ['e1', 'e2']);
+
+  // Exact pageSize means hasMore is false
+  const exact = mergeActivityPage([], incoming.slice(0, 2), 2);
+  assert.equal(exact.hasMore, false);
+});
+
+test('sliceBucketItems handles empty, under-cap, exact-cap, and over-cap lists', () => {
+  assert.deepEqual(sliceBucketItems([], 12), { visible: [], overflowCount: 0 });
+  assert.deepEqual(sliceBucketItems([1, 2, 3], 12), { visible: [1, 2, 3], overflowCount: 0 });
+  const twelve = Array.from({ length: 12 }, (_, idx) => idx);
+  assert.deepEqual(sliceBucketItems(twelve, 12), { visible: twelve, overflowCount: 0 });
+  const fifteen = Array.from({ length: 15 }, (_, idx) => idx);
+  const sliced = sliceBucketItems(fifteen, 12);
+  assert.equal(sliced.visible.length, 12);
+  assert.equal(sliced.overflowCount, 3);
 });
