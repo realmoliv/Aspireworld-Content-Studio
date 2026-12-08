@@ -291,24 +291,39 @@ export interface Database {
       item_comments: {
         Row: {
           id: string;
-          item_id: string;
+          item_id: string | null;
+          lead_id: string | null;
           author_id: string;
+          author_name: string | null;
           body: string;
           created_at: string;
+          updated_at: string;
+          deleted_at: string | null;
+          deleted_by: string | null;
         };
         Insert: {
           id?: string;
-          item_id: string;
+          item_id?: string | null;
+          lead_id?: string | null;
           author_id: string;
+          author_name?: string | null;
           body: string;
           created_at?: string;
+          updated_at?: string;
+          deleted_at?: string | null;
+          deleted_by?: string | null;
         };
         Update: {
           id?: string;
-          item_id?: string;
+          item_id?: string | null;
+          lead_id?: string | null;
           author_id?: string;
+          author_name?: string | null;
           body?: string;
           created_at?: string;
+          updated_at?: string;
+          deleted_at?: string | null;
+          deleted_by?: string | null;
         };
         Relationships: [
           {
@@ -755,6 +770,61 @@ export interface Database {
           p_idempotency_key?: string | null;
         };
         Returns: string;
+      };
+      create_item_comment_with_mentions: {
+        Args: {
+          p_item_id: string;
+          p_body: string;
+          p_mentioned_ids?: string[];
+        };
+        Returns: Array<{
+          id: string;
+          item_id: string | null;
+          lead_id: string | null;
+          author_id: string;
+          author_name: string | null;
+          body: string;
+          created_at: string;
+          updated_at: string;
+          deleted_at: string | null;
+          deleted_by: string | null;
+        }>;
+      };
+      update_item_comment_with_mentions: {
+        Args: {
+          p_comment_id: string;
+          p_body: string;
+          p_mentioned_ids?: string[];
+        };
+        Returns: Array<{
+          id: string;
+          item_id: string | null;
+          lead_id: string | null;
+          author_id: string;
+          author_name: string | null;
+          body: string;
+          created_at: string;
+          updated_at: string;
+          deleted_at: string | null;
+          deleted_by: string | null;
+        }>;
+      };
+      soft_delete_item_comment: {
+        Args: {
+          p_comment_id: string;
+        };
+        Returns: Array<{
+          id: string;
+          item_id: string | null;
+          lead_id: string | null;
+          author_id: string;
+          author_name: string | null;
+          body: string;
+          created_at: string;
+          updated_at: string;
+          deleted_at: string | null;
+          deleted_by: string | null;
+        }>;
       };
     };
     Enums: {
