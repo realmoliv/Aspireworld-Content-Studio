@@ -104,17 +104,20 @@ export function useActivityFeed(
       // Fail-closed client-side query restriction for reviewers (matches RLS).
       if (isReviewer) {
         query = query.in('entity_type', [...REVIEWER_ALLOWED_ENTITY_TYPES]);
-      } else if (activeFilters.entityType !== 'ALL') {
-        query = query.eq('entity_type', activeFilters.entityType);
-      }
-
-      if (isReviewer && activeFilters.entityType !== 'ALL') {
-        if ((REVIEWER_ALLOWED_ENTITY_TYPES as readonly string[]).includes(activeFilters.entityType)) {
-          query = query.eq('entity_type', activeFilters.entityType);
-        } else {
-          // Force empty result without requesting forbidden entity_type.
-          query = query.in('entity_type', ['__none__']);
+        if (
+          activeFilters.entityType !== 'ALL' &&
+          (REVIEWER_ALLOWED_ENTITY_TYPES as readonly string[]).includes(activeFilters.entityType)
+        ) {
+          query = query.eq(
+            'entity_type',
+            activeFilters.entityType as 'item' | 'comment' | 'asset'
+          );
         }
+      } else if (activeFilters.entityType !== 'ALL') {
+        query = query.eq(
+          'entity_type',
+          activeFilters.entityType as 'item' | 'lead' | 'comment' | 'asset' | 'system'
+        );
       }
 
       if (activeFilters.actorId !== 'ALL') {

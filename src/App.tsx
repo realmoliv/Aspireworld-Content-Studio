@@ -74,8 +74,8 @@ function ContentStudioApp() {
   const accountability = useAccountability(performanceViewerAuth);
   const notificationsState = useNotifications(user?.id ?? null, canAccessStudio);
   const activityFeed = useActivityFeed(
-    isConnected ? (user?.id ?? null) : null,
-    isReviewer,
+    !isDemoMode && isSupabaseConfigured ? (user?.id ?? null) : null,
+    performanceViewerAuth.isReviewer,
     canAccessStudio
   );
 
@@ -713,8 +713,8 @@ function ContentStudioApp() {
                 items={items}
                 teamMembers={studio.teamMembers}
                 currentUserId={user?.id ?? null}
-                canApprove={isAdmin || isReviewer}
-                isReviewer={isReviewer}
+                canApprove={isAdmin || performanceViewerAuth.isReviewer}
+                isReviewer={performanceViewerAuth.isReviewer}
                 activityFeed={activityFeed}
                 onOpenItem={handleOpenItem}
               />
