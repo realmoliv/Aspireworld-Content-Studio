@@ -18,6 +18,7 @@ test('valid item with deadline passes validation and formats readable date', () 
   const res = validateNewItemInput(
     {
       title: 'Client Transformation Reel',
+      size: 'medium',
       type: 'Reel',
       pillar: 'Proof',
       goal: 'Get Clients',
@@ -65,6 +66,7 @@ test('missing deadline blocks creation with exact poka-yoke message unless no-de
   const optOutNoReason = validateNewItemInput(
     {
       title: 'Evergreen Idea',
+      size: 'small',
       type: 'Reel',
       pillar: 'Proof',
       goal: 'Build Trust',
@@ -87,6 +89,7 @@ test('missing deadline blocks creation with exact poka-yoke message unless no-de
   const optOutValid = validateNewItemInput(
     {
       title: 'Evergreen Idea',
+      size: 'small',
       type: 'Reel',
       pillar: 'Proof',
       goal: 'Build Trust',
@@ -104,6 +107,29 @@ test('missing deadline blocks creation with exact poka-yoke message unless no-de
     today
   );
   assert.equal(optOutValid.valid, true);
+
+  const missingSize = validateNewItemInput(
+    {
+      title: 'No Size Item',
+      size: '',
+      type: 'Reel',
+      pillar: 'Proof',
+      goal: 'Build Trust',
+      postDate: '2026-12-10',
+      time: '18:30',
+      dueDate: '2026-12-08',
+      noDeadlineException: false,
+      noDeadlineReason: '',
+      assigneeId: '',
+      status: 'Idea',
+      priority: 'Normal',
+      brief: '',
+    },
+    validMembers,
+    today
+  );
+  assert.equal(missingSize.valid, false);
+  assert.ok(missingSize.errors.size);
 });
 
 test('warns on past deadline and deadline after post_date, and rejects whitespace title or invalid assignee', () => {

@@ -1,6 +1,7 @@
 export interface NewItemDraftInput {
   title: string;
   type: string;
+  size?: string | null;
   pillar: string;
   goal: string;
   postDate: string;
@@ -16,6 +17,7 @@ export interface NewItemDraftInput {
 
 export interface NewItemValidationErrors {
   title?: string;
+  size?: string;
   postDate?: string;
   dueDate?: string;
   noDeadlineReason?: string;
@@ -109,6 +111,12 @@ export function validateNewItemInput(
     missingLabels.push('Title');
   }
 
+  const trimmedSize = (input.size || '').trim();
+  if (!['small', 'medium', 'large'].includes(trimmedSize)) {
+    errors.size = 'Select an item size (Small, Medium, or Large).';
+    missingLabels.push('Size');
+  }
+
   if (!input.postDate.trim() || !isValidCalendarIsoDate(input.postDate)) {
     errors.postDate = 'Select a valid post date.';
     missingLabels.push('Post date');
@@ -135,8 +143,8 @@ export function validateNewItemInput(
     missingLabels.push('Valid assignee');
   }
 
-  if (COMPLETED_STATUSES.has(input.status) && !trimmedDue && !input.noDeadlineException) {
-    errors.status = 'Completed/scheduled status requires a deadline first.';
+  if (COMPLETED_STATUSES.has(input.status)) {
+    errors.status = 'New items cannot be created directly as Approved, Scheduled, or Posted.';
   }
 
   if (input.postDate && isValidCalendarIsoDate(input.postDate) && input.postDate.trim() < todayUtc) {

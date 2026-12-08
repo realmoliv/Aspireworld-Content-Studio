@@ -12,6 +12,12 @@ import {
   type ScoreTotalLikeRow,
   type SummaryLikeRow,
 } from '@/lib/performance';
+import type {
+  BadgeDefinitionLikeRow,
+  MemberBadgeLikeRow,
+  MemberWeeklyStreakLikeRow,
+  RewardRuleLikeRow,
+} from '@/lib/rewards';
 
 export type PerformanceDataStatus =
   | 'loading'
@@ -36,6 +42,10 @@ export interface UsePerformanceDataResult {
   ledgerEntries: LedgerEntryLikeRow[];
   leads: LeadScoreLikeRow[];
   calendarItems: CalendarItemLikeRow[];
+  rewardRules: RewardRuleLikeRow[];
+  badgeDefinitions: BadgeDefinitionLikeRow[];
+  memberBadges: MemberBadgeLikeRow[];
+  weeklyStreaks: MemberWeeklyStreakLikeRow[];
   refresh: () => Promise<void>;
   loadMoreLedger: () => Promise<void>;
 }
@@ -206,6 +216,20 @@ const DEMO_CALENDAR_ITEMS: CalendarItemLikeRow[] = [
   { id: 'demo-4', created_by: 'tm_akshay', assignee_id: 'tm_akshay', status: 'Briefed', post_date: '2026-12-10' },
 ];
 
+const DEMO_REWARD_RULES: RewardRuleLikeRow[] = [
+  { id: 'rr-1', rule_key: 'base_small', title: 'Small Item Base Reward', point_delta: 3, description: 'Base completion pool (3 pts) shared 50/50 on first approval.', is_active: false },
+  { id: 'rr-2', rule_key: 'base_medium', title: 'Medium Item Base Reward', point_delta: 5, description: 'Base completion pool (5 pts) shared 50/50 (creator floor, assignee remainder) on first approval.', is_active: false },
+  { id: 'rr-3', rule_key: 'base_large', title: 'Large Item Base Reward', point_delta: 8, description: 'Base completion pool (8 pts) shared 50/50 on first approval.', is_active: false },
+  { id: 'rr-4', rule_key: 'ontime_bonus', title: 'On-Time Submission Bonus', point_delta: 2, description: 'Additional +2 pts shared 50/50 when submitted on or before due date (IST).', is_active: false },
+];
+
+const DEMO_BADGE_DEFINITIONS: BadgeDefinitionLikeRow[] = [
+  { id: 'bd-1', badge_key: 'first_on_time', title: 'First On-Time Delivery', description: 'Dormant until badge awarding phase.', is_repeatable: false, is_active: false },
+  { id: 'bd-2', badge_key: 'streak_5', title: '5-Week Consistency Streak', description: 'Dormant until weekly consistency phase.', is_repeatable: true, is_active: false },
+];
+
+const DEMO_MEMBER_BADGES: MemberBadgeLikeRow[] = [];
+
 export function usePerformanceData(
   viewerAuth: PerformanceViewerAuth,
   fallbackMembers: TeamMember[],
@@ -223,6 +247,10 @@ export function usePerformanceData(
   const [ledgerEntries, setLedgerEntries] = useState<LedgerEntryLikeRow[]>([]);
   const [leads, setLeads] = useState<LeadScoreLikeRow[]>([]);
   const [calendarItems, setCalendarItems] = useState<CalendarItemLikeRow[]>([]);
+  const [rewardRules, setRewardRules] = useState<RewardRuleLikeRow[]>([]);
+  const [badgeDefinitions, setBadgeDefinitions] = useState<BadgeDefinitionLikeRow[]>([]);
+  const [memberBadges, setMemberBadges] = useState<MemberBadgeLikeRow[]>([]);
+  const [weeklyStreaks, setWeeklyStreaks] = useState<MemberWeeklyStreakLikeRow[]>([]);
 
   const mountedRef = useRef(true);
   const refreshSequencerRef = useRef(createRequestSequencer());
@@ -244,6 +272,10 @@ export function usePerformanceData(
     setLedgerEntries([]);
     setLeads([]);
     setCalendarItems([]);
+    setRewardRules([]);
+    setBadgeDefinitions([]);
+    setMemberBadges([]);
+    setWeeklyStreaks([]);
     setAccountabilityAvailable(false);
     setHasMoreLedger(false);
     ledgerOffsetRef.current = 0;
@@ -274,6 +306,10 @@ export function usePerformanceData(
       setLedgerEntries(DEMO_LEDGER);
       setLeads(DEMO_LEADS);
       setCalendarItems(DEMO_CALENDAR_ITEMS);
+      setRewardRules(DEMO_REWARD_RULES);
+      setBadgeDefinitions(DEMO_BADGE_DEFINITIONS);
+      setMemberBadges(DEMO_MEMBER_BADGES);
+      setWeeklyStreaks([]);
       setAccountabilityAvailable(true);
       setHasMoreLedger(false);
       setStatus('ok');
@@ -321,12 +357,58 @@ export function usePerformanceData(
         .from('items')
         .select('id, created_by, assignee_id, status, post_date, created_at');
 
-      const [summaryRes, totalsRes, ledgerRes, leadsRes, calendarItemsRes] = await Promise.all([
+      const rewardRulesPromise = supabase
+        .from('reward_rules')
+        .select('id, rule_key, title, point_delta, description, is_active')
+        .order('point_delta', { ascending: true });
+
+      const badgeDefsPromise = supabase
+        .from('badge_definitions')
+        .select('id, badge_key, title, description, is_repeatable, is_active');
+
+      const memberBadgesPromise = canQueryScores
+        ? (() => {
+            const q = supabase
+              .from('active_member_badges')
+              .select('id, member_id, badge_id, period_key, item_id, awarded_at')
+              .order('awarded_at', { ascending: false });
+            return viewerAuth.isEditor && viewerAuth.userId ? q.eq('member_id', viewerAuth.userId) : q;
+          })()
+        : Promise.resolve({ data: [] as MemberBadgeLikeRow[], error: null });
+
+      const weeklyStreaksPromise = canQueryScores
+        ? (async () => {
+            await supabase.rpc('finalize_completed_weeks', {
+              p_member_id: viewerAuth.isEditor && viewerAuth.userId ? viewerAuth.userId : null,
+            });
+            const q = supabase
+              .from('member_weekly_streaks')
+              .select('member_id, week_start_ist, outcome, streak_count, is_finalized, evaluation_version, evaluated_at')
+              .order('week_start_ist', { ascending: false });
+            return viewerAuth.isEditor && viewerAuth.userId ? q.eq('member_id', viewerAuth.userId) : q;
+          })()
+        : Promise.resolve({ data: [] as MemberWeeklyStreakLikeRow[], error: null });
+
+      const [
+        summaryRes,
+        totalsRes,
+        ledgerRes,
+        leadsRes,
+        calendarItemsRes,
+        rewardRulesRes,
+        badgeDefsRes,
+        memberBadgesRes,
+        weeklyStreaksRes,
+      ] = await Promise.all([
         summaryPromise,
         totalsPromise,
         ledgerPromise,
         leadsPromise,
         calendarItemsPromise,
+        rewardRulesPromise,
+        badgeDefsPromise,
+        memberBadgesPromise,
+        weeklyStreaksPromise,
       ]);
 
       if (!mountedRef.current || !refreshSequencerRef.current.isLatest(seqId)) return;
@@ -430,6 +512,10 @@ export function usePerformanceData(
       setLedgerEntries(pageRows);
       setLeads(!leadsRes.error ? ((leadsRes.data as LeadScoreLikeRow[]) || []) : []);
       setCalendarItems(canQueryScores ? calendarItemRows : []);
+      setRewardRules(!rewardRulesRes.error ? ((rewardRulesRes.data as RewardRuleLikeRow[]) || []) : []);
+      setBadgeDefinitions(!badgeDefsRes.error ? ((badgeDefsRes.data as BadgeDefinitionLikeRow[]) || []) : []);
+      setMemberBadges(!memberBadgesRes.error ? ((memberBadgesRes.data as MemberBadgeLikeRow[]) || []) : []);
+      setWeeklyStreaks(!weeklyStreaksRes.error ? ((weeklyStreaksRes.data as MemberWeeklyStreakLikeRow[]) || []) : []);
       setAccountabilityAvailable(true);
       setHasMoreLedger(hasMore);
       setStatus(rawSummaries.length === 0 && pageRows.length === 0 ? 'empty' : 'ok');
@@ -525,6 +611,10 @@ export function usePerformanceData(
     ledgerEntries,
     leads,
     calendarItems,
+    rewardRules,
+    badgeDefinitions,
+    memberBadges,
+    weeklyStreaks,
     refresh,
     loadMoreLedger,
   };

@@ -83,6 +83,14 @@ export type Item = {
   date: string;
   time: string;
   status: Status;
+  size?: 'small' | 'medium' | 'large' | null;
+  submittedForReviewAt?: string | null;
+  approvedBy?: string | null;
+  approvedAt?: string | null;
+  hasBeenApprovedOnce?: boolean;
+  approvalCount?: number;
+  currentApprovalEventId?: string | null;
+  isLegacyApproved?: boolean;
   assignee: string;
   assigneeId?: string | null;
   priority: string;

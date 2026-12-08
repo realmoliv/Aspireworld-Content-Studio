@@ -5278,6 +5278,90 @@ td .input:focus {
   }
 }
 
+.g5-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 12px;
+}
+
+.g5-member-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.g5-level-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--grey);
+}
+
+.g5-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.g5-badge-pill {
+  display: inline-block;
+  padding: 3px 8px;
+  border: 1px solid var(--white);
+  background: var(--surface-2);
+  font: 700 0.62rem/1.1 "Barlow Condensed", sans-serif;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--white);
+}
+
+.g5-rules-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.g5-rule-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.g5-streak-pill {
+  display: inline-block;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  font: 700 0.6rem/1.1 "Barlow Condensed", sans-serif;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--grey);
+}
+
+.g5-streak-qualify {
+  border-color: var(--white);
+  color: var(--white);
+}
+
+.g5-streak-break {
+  border-color: var(--red, #e5534b);
+  color: var(--red, #e5534b);
+}
+
+.g5-rule-row:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.g5-rule-row strong {
+  display: block;
+  font-size: 13px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     scroll-behavior: auto !important;

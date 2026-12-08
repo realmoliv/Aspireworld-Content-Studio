@@ -220,12 +220,68 @@ function ContentStudioApp() {
     ['Approved', 'Scheduled', 'Posted'].includes(i.status)
   ).length;
 
-  const updateItem = (id: string, patch: Partial<Item>) => {
+  const updateItem = async (id: string, patch: Partial<Item>) => {
     if (!canWrite) return;
+    if (patch.status === 'Approved') {
+      await approveItem(id);
+      return;
+    }
     setLocalItems((v) => v.map((i) => (i.id === id ? { ...i, ...patch } : i)));
     if (isConnected) {
-      studio.updateItem(id, patch);
+      const res = await studio.updateItem(id, patch);
+      if (res && !res.ok && res.error) {
+        setToast(res.error);
+      }
     }
+  };
+
+  const approveItem = async (id: string) => {
+    const canApprove = isAdmin || performanceViewerAuth.isReviewer;
+    if (!canApprove) {
+      setToast('Only active admins or reviewers can approve items.');
+      return;
+    }
+    if (isConnected) {
+      const res = await studio.approveItem(id);
+      if (!res.ok) {
+        setToast(res.error || 'Unable to approve item.');
+        return;
+      }
+      if (performanceViewerAuth.isReviewer) {
+        setToast('Item approved.');
+      } else if (res.rewardIssued) {
+        setToast(`Item approved (+${(res.basePoints || 0) + (res.ontimePoints || 0)} pts pool issued).`);
+      } else {
+        setToast('Item re-approved (permanent reward already issued previously).');
+      }
+      return;
+    }
+    const target = items.find((i) => i.id === id);
+    if (!target) return;
+    if (target.status !== 'In Review') {
+      setToast('Only items in "In Review" can be approved.');
+      return;
+    }
+    if (!target.size) {
+      setToast('Item size (Small, Medium, or Large) must be set before approval.');
+      return;
+    }
+    if (!target.assigneeId) {
+      setToast('Item must have an assignee before approval.');
+      return;
+    }
+    if (performanceViewerAuth.userId && target.assigneeId === performanceViewerAuth.userId) {
+      setToast('Self-approval is prohibited: assignee cannot approve their own item.');
+      return;
+    }
+    setLocalItems((v) =>
+      v.map((i) =>
+        i.id === id
+          ? { ...i, status: 'Approved', hasBeenApprovedOnce: true, approvalCount: (i.approvalCount || 0) + 1 }
+          : i
+      )
+    );
+    setToast('Item approved.');
   };
 
   const updateCopy = (id: string, key: keyof Item['copy'], value: string) => {
@@ -292,11 +348,19 @@ function ContentStudioApp() {
     const nextDate = nextMonth
       ? `${String(Number(item.date.slice(0, 4)) + (item.date.slice(5, 7) === '12' ? 1 : 0))}-${String(item.date.slice(5, 7) === '12' ? 1 : Number(item.date.slice(5, 7)) + 1).padStart(2, '0')}-${item.date.slice(8)}`
       : item.date;
-    const copy = {
+    const copy: Item = {
       ...item,
       id: `i${Date.now()}`,
       title: `${item.title} — copy`,
       date: nextDate,
+      status: 'Idea',
+      submittedForReviewAt: null,
+      approvedBy: null,
+      approvedAt: null,
+      hasBeenApprovedOnce: false,
+      approvalCount: 0,
+      currentApprovalEventId: null,
+      isLegacyApproved: false,
       assets: [],
       comments: [],
     };
@@ -622,8 +686,15 @@ function ContentStudioApp() {
             <BoardView
               items={items.filter((i) => i.date.startsWith(month))}
               onOpen={handleOpenItem}
-              onStatus={(id, status) => canWrite && updateItem(id, { status })}
+              onStatus={(id, status) => {
+                if (status === 'Approved') {
+                  void approveItem(id);
+                  return;
+                }
+                if (canWrite) void updateItem(id, { status });
+              }}
               canWrite={canWrite}
+              canApprove={isAdmin || performanceViewerAuth.isReviewer}
             />
           }
         />
@@ -805,7 +876,8 @@ function ContentStudioApp() {
           item={selected}
           teamMembers={studio.teamMembers}
           onClose={handleCloseDrawer}
-          onUpdate={(patch) => updateItem(selected.id, patch)}
+          onUpdate={(patch) => void updateItem(selected.id, patch)}
+          onApprove={() => approveItem(selected.id)}
           onCopy={(key, value) => updateCopy(selected.id, key, value)}
           onDuplicate={() => duplicate(selected)}
           onDuplicateNext={() => duplicate(selected, true)}
