@@ -93,6 +93,7 @@ export type Item = {
   isLegacyApproved?: boolean;
   assignee: string;
   assigneeId?: string | null;
+  createdBy?: string | null;
   priority: string;
   brief: string;
   copy: Copywriting;

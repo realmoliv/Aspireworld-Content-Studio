@@ -50,6 +50,7 @@ export function AppLayout({
   const baseNav = [
     ['/calendar', 'Month overview'],
     ['/board', 'Week board'],
+    ['/my-work', 'My work & team'],
     ['/references', 'Reference library'],
     ['/templates', 'Templates'],
     ['/planner', 'Monthly planner'],

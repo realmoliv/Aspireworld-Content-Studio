@@ -7,6 +7,7 @@ import { AuthView } from '@/components/AuthView';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { CalendarView } from '@/views/CalendarView';
 import { BoardView } from '@/views/BoardView';
+import { MyWorkView } from '@/views/MyWorkView';
 import { ReferenceView } from '@/views/ReferenceView';
 import { TemplatesView } from '@/views/TemplatesView';
 import { PlannerView } from '@/views/PlannerView';
@@ -17,6 +18,7 @@ import { AddItemDrawer } from '@/components/AddItemDrawer';
 import { usePerformanceData } from '@/hooks/usePerformanceData';
 import { useAccountability } from '@/hooks/useAccountability';
 import { useNotifications } from '@/hooks/useNotifications';
+import { useActivityFeed } from '@/hooks/useActivityFeed';
 import { parseNotificationRoute } from '@/lib/accountability';
 import { makeItem, pillars, getUserDesignation, getTeamMemberAvatar } from '@/constants';
 import { getLocalTodayDate } from '@/lib/leadValidation';
@@ -71,6 +73,11 @@ function ContentStudioApp() {
   const performanceData = usePerformanceData(performanceViewerAuth, studio.teamMembers, canAccessStudio);
   const accountability = useAccountability(performanceViewerAuth);
   const notificationsState = useNotifications(user?.id ?? null, canAccessStudio);
+  const activityFeed = useActivityFeed(
+    !isDemoMode && isSupabaseConfigured ? (user?.id ?? null) : null,
+    performanceViewerAuth.isReviewer,
+    canAccessStudio
+  );
 
   const [localItems, setLocalItems] = useState<Item[]>(() => {
     if (isSupabaseConfigured) return [];
@@ -696,6 +703,25 @@ function ContentStudioApp() {
               canWrite={canWrite}
               canApprove={isAdmin || performanceViewerAuth.isReviewer}
             />
+          }
+        />
+        <Route
+          path="/my-work"
+          element={
+            canAccessRoute({ canAccessStudio, canAccessLeads }, '/my-work') ? (
+              <MyWorkView
+                items={items}
+                teamMembers={studio.teamMembers}
+                currentUserId={user?.id ?? null}
+                canApprove={isAdmin || performanceViewerAuth.isReviewer}
+                isAdmin={isAdmin}
+                isReviewer={performanceViewerAuth.isReviewer}
+                activityFeed={activityFeed}
+                onOpenItem={handleOpenItem}
+              />
+            ) : (
+              <Navigate to="/calendar" replace />
+            )
           }
         />
         <Route

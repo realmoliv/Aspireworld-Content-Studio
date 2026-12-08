@@ -43,6 +43,7 @@ export type Item = {
   isLegacyApproved?: boolean;
   assignee: string;
   assigneeId?: string | null;
+  createdBy?: string | null;
   priority: string;
   brief: string;
   dueDate?: string | null;
@@ -292,6 +293,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
           isLegacyApproved: Boolean(row.is_legacy_approved),
           assignee: row.assignee?.full_name || '',
           assigneeId: row.assignee_id,
+          createdBy: row.created_by ?? null,
           priority: row.priority,
           brief: row.brief || '',
           dueDate: row.due_date ?? null,

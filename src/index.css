@@ -5362,6 +5362,95 @@ td .input:focus {
   font-size: 13px;
 }
 
+.g6-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.g6-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.g6-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.g6-item-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: inherit;
+  cursor: pointer;
+}
+
+.g6-item-row:hover {
+  border-color: var(--white);
+}
+
+.g6-item-main {
+  min-width: 0;
+  flex: 1 1 160px;
+}
+
+.g6-item-main strong {
+  display: block;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.g6-item-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.g6-team-picker {
+  min-width: 180px;
+  max-width: 100%;
+}
+
+.g6-feed-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.g6-feed-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.g6-feed-row:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.g6-feed-row strong {
+  display: block;
+  font-size: 13px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     scroll-behavior: auto !important;

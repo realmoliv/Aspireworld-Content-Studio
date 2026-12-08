@@ -325,6 +325,76 @@ export interface Database {
           },
         ];
       };
+      comment_mentions: {
+        Row: {
+          id: string;
+          comment_id: string;
+          mentioned_id: string;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          comment_id: string;
+          mentioned_id: string;
+          created_at?: string;
+        };
+        Update: never;
+        Relationships: [];
+      };
+      activity_events: {
+        Row: {
+          id: string;
+          event_type: string;
+          entity_type: 'item' | 'lead' | 'comment' | 'asset' | 'system';
+          entity_id: string;
+          actor_id: string | null;
+          actor_name: string;
+          summary: string;
+          metadata: Json;
+          dedup_key: string | null;
+          created_at: string;
+        };
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
+      change_events: {
+        Row: {
+          id: string;
+          entity_type: 'item' | 'lead';
+          entity_id: string;
+          change_type: string;
+          field_name: string;
+          old_value: string | null;
+          new_value: string | null;
+          actor_id: string | null;
+          actor_name: string;
+          affected_user_ids: string[];
+          summary: string;
+          metadata: Json;
+          dedup_key: string | null;
+          created_at: string;
+        };
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
+      change_acknowledgements: {
+        Row: {
+          id: string;
+          change_event_id: string;
+          user_id: string;
+          acknowledged_at: string;
+        };
+        Insert: {
+          id?: string;
+          change_event_id: string;
+          user_id: string;
+          acknowledged_at?: string;
+        };
+        Update: never;
+        Relationships: [];
+      };
       leads: {
         Row: {
           id: string;
