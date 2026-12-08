@@ -8,6 +8,7 @@ import {
 import {
   buildKeysetCursorFilter,
   filterActivityEventsForViewer,
+  mergeActivityPage,
   prependRealtimeActivityEvent,
   REVIEWER_ALLOWED_ENTITY_TYPES,
   type ActivityEventRecord,
@@ -82,6 +83,7 @@ export function useActivityFeed(
   const mountedRef = useRef(true);
   const sequencerRef = useRef(createRequestSequencer());
   const cursorRef = useRef<{ createdAt: string; id: string } | null>(null);
+  const loadMoreLockRef = useRef(false);
   const filtersRef = useRef(filters);
   filtersRef.current = filters;
 
@@ -149,6 +151,8 @@ export function useActivityFeed(
     }
 
     const seqId = sequencerRef.current.next();
+    loadMoreLockRef.current = false;
+    setIsLoadingMore(false);
     setStatus('loading');
     setErrorMessage(null);
     cursorRef.current = null;
@@ -184,28 +188,44 @@ export function useActivityFeed(
   }, [enabled, viewerId, isReviewer, filters, buildQuery]);
 
   const loadMore = useCallback(async () => {
-    if (!enabled || !isSupabaseConfigured || !viewerId || !hasMore || isLoadingMore || !cursorRef.current) {
+    if (
+      !enabled ||
+      !isSupabaseConfigured ||
+      !viewerId ||
+      !hasMore ||
+      isLoadingMore ||
+      loadMoreLockRef.current ||
+      !cursorRef.current
+    ) {
       return;
     }
 
+    loadMoreLockRef.current = true;
+    const seqId = sequencerRef.current.next();
     setIsLoadingMore(true);
+    setErrorMessage(null);
+
     try {
       const { createdAt, id } = cursorRef.current;
       const { data, error } = await buildQuery(filters).or(buildKeysetCursorFilter(createdAt, id));
-      if (!mountedRef.current || error) return;
+      if (!mountedRef.current || !sequencerRef.current.isLatest(seqId)) return;
+
+      if (error) {
+        setErrorMessage(error.message || 'Unable to load more activity events.');
+        return;
+      }
 
       const rows = (data as ActivityEventRecord[]) || [];
-      const more = rows.length > ACTIVITY_PAGE_SIZE;
-      const pageRows = more ? rows.slice(0, ACTIVITY_PAGE_SIZE) : rows;
-      const last = pageRows[pageRows.length - 1];
-      if (last) cursorRef.current = { createdAt: last.created_at, id: last.id };
+      const { hasMore: more, nextCursor } = mergeActivityPage([], rows, ACTIVITY_PAGE_SIZE);
+      if (nextCursor) cursorRef.current = nextCursor;
 
-      setEvents((prev) => {
-        const seen = new Set(prev.map((e) => e.id));
-        return [...prev, ...pageRows.filter((r) => !seen.has(r.id))];
-      });
+      setEvents((prev) => mergeActivityPage(prev, rows, ACTIVITY_PAGE_SIZE).events);
       setHasMore(more);
+    } catch (err: any) {
+      if (!mountedRef.current || !sequencerRef.current.isLatest(seqId)) return;
+      setErrorMessage(err?.message || 'Unable to load more activity events.');
     } finally {
+      loadMoreLockRef.current = false;
       if (mountedRef.current) setIsLoadingMore(false);
     }
   }, [enabled, viewerId, hasMore, isLoadingMore, filters, buildQuery]);

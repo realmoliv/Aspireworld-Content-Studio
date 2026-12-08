@@ -199,3 +199,36 @@ export function prependRealtimeActivityEvent(
   }
   return [incoming, ...prev].slice(0, maxItems);
 }
+
+export function mergeActivityPage(
+  existing: ActivityEventRecord[],
+  incoming: ActivityEventRecord[],
+  pageSize = 20
+): {
+  events: ActivityEventRecord[];
+  hasMore: boolean;
+  nextCursor: { createdAt: string; id: string } | null;
+} {
+  const hasMore = incoming.length > pageSize;
+  const pageRows = hasMore ? incoming.slice(0, pageSize) : incoming;
+  const last = pageRows[pageRows.length - 1];
+  const nextCursor = last ? { createdAt: last.created_at, id: last.id } : null;
+
+  const seenIds = new Set(existing.map((e) => e.id));
+  const seenDedupKeys = new Set(
+    existing.map((e) => e.dedup_key).filter((k): k is string => Boolean(k))
+  );
+  const appended = pageRows.filter((row) => {
+    if (seenIds.has(row.id)) return false;
+    if (row.dedup_key && seenDedupKeys.has(row.dedup_key)) return false;
+    seenIds.add(row.id);
+    if (row.dedup_key) seenDedupKeys.add(row.dedup_key);
+    return true;
+  });
+
+  return {
+    events: [...existing, ...appended],
+    hasMore,
+    nextCursor,
+  };
+}

@@ -324,6 +324,12 @@ export function MyWorkView({
             </div>
           )}
 
+          {activityFeed.status === 'ok' && activityFeed.errorMessage && (
+            <p className="perf-muted" role="status" style={{ marginTop: '10px' }}>
+              {activityFeed.errorMessage}
+            </p>
+          )}
+
           {activityFeed.hasMore && (
             <div style={{ marginTop: '12px' }}>
               <Button
