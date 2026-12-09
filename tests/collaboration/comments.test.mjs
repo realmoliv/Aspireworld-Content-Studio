@@ -15,7 +15,11 @@ import {
   fetchComments,
   filterActiveMentionCandidates,
   formatCommentDisplayBody,
+  formatCommentTimestamp,
+  isCommentDeleted,
+  isCommentEdited,
   isValidUuid,
+  resolveMentionDisplayNames,
   softDeleteComment,
   validateCommentBody,
 } from '../../src/lib/comments.ts';
@@ -283,4 +287,68 @@ test('[Static Source Contract] comments service and hook never write comment_men
   assert.doesNotMatch(serviceSrc, /\.from\(['"`]item_comments['"`]\)\s*\.\s*delete/);
   assert.doesNotMatch(hookSrc, /\.from\(['"`]item_comments['"`]\)\s*\.\s*(insert|update|delete)/);
   assert.doesNotMatch(hookSrc, /id:\s*`c\$\{Date\.now\(\)\}`/);
+});
+
+test('[Pure Unit] isCommentEdited, formatCommentTimestamp, and resolveMentionDisplayNames handle edited, deleted, and mention display states', () => {
+  assert.equal(
+    isCommentEdited({
+      createdAt: '2026-12-09T10:00:00Z',
+      updatedAt: '2026-12-09T10:00:01Z',
+      deletedAt: null,
+    }),
+    false
+  );
+  assert.equal(
+    isCommentEdited({
+      createdAt: '2026-12-09T10:00:00Z',
+      updatedAt: '2026-12-09T10:05:00Z',
+      deletedAt: null,
+    }),
+    true
+  );
+  assert.equal(
+    isCommentEdited({
+      createdAt: '2026-12-09T10:00:00Z',
+      updatedAt: '2026-12-09T10:05:00Z',
+      deletedAt: '2026-12-09T10:06:00Z',
+    }),
+    false
+  );
+  assert.equal(isCommentDeleted({ deletedAt: '2026-12-09T10:06:00Z' }), true);
+  assert.equal(formatCommentTimestamp({ time: '10:30 AM' }), '10:30 AM');
+  assert.ok(formatCommentTimestamp({ createdAt: '2026-12-09T10:00:00Z', time: '' }).length > 0);
+
+  const candidates = filterActiveMentionCandidates(
+    [{ id: UUID_1, full_name: 'Avani Sharma', role: 'editor', is_active: true }],
+    'item'
+  );
+  assert.deepEqual(
+    resolveMentionDisplayNames(
+      { mentions: [{ mentionedId: UUID_1 }, { mentionedId: UUID_2 }], deletedAt: null },
+      candidates
+    ),
+    ['Avani Sharma']
+  );
+  assert.deepEqual(
+    resolveMentionDisplayNames(
+      { mentions: [{ mentionedId: UUID_1 }], deletedAt: '2026-12-09T10:06:00Z' },
+      candidates
+    ),
+    []
+  );
+});
+
+test('[Static UI Contract] DetailDrawer enforces lifecycle permissions, confirmation, duplicate-submit lock, and safe rendering', () => {
+  const drawerSrc = fs.readFileSync(new URL('../../src/views/DetailDrawer.tsx', import.meta.url), 'utf8');
+  assert.match(drawerSrc, /Loading comments\.\.\./);
+  assert.match(drawerSrc, /No comments yet\./);
+  assert.match(drawerSrc, /commentSubmitLockRef\.current/);
+  assert.match(drawerSrc, /Delete this comment\?/);
+  assert.match(drawerSrc, /CONFIRM DELETE/);
+  assert.match(drawerSrc, /canEditComment\(/);
+  assert.match(drawerSrc, /canSoftDeleteComment\(/);
+  assert.match(drawerSrc, /formatCommentDisplayBody\(/);
+  assert.match(drawerSrc, /mentionCandidatesError/);
+  assert.doesNotMatch(drawerSrc, /dangerouslySetInnerHTML/);
+  assert.doesNotMatch(drawerSrc, /lead_id/);
 });

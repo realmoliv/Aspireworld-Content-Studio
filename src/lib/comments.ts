@@ -77,6 +77,54 @@ export function formatCommentDisplayBody(
   return comment.deletedAt ? DELETED_COMMENT_PLACEHOLDER : comment.text;
 }
 
+export function isCommentEdited(
+  comment: Pick<CommentItem, 'createdAt' | 'updatedAt' | 'deletedAt'>
+): boolean {
+  if (comment.deletedAt || !comment.createdAt || !comment.updatedAt) return false;
+  const createdMs = Date.parse(comment.createdAt);
+  const updatedMs = Date.parse(comment.updatedAt);
+  if (Number.isNaN(createdMs) || Number.isNaN(updatedMs)) return false;
+  return updatedMs - createdMs > 2000;
+}
+
+export function formatCommentTimestamp(
+  comment: Pick<CommentItem, 'createdAt' | 'time'>
+): string {
+  if (comment.createdAt) {
+    const dt = new Date(comment.createdAt);
+    if (!Number.isNaN(dt.getTime())) {
+      return dt.toLocaleString([], {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    }
+  }
+  return comment.time || 'Now';
+}
+
+export function resolveMentionDisplayNames(
+  comment: Pick<CommentItem, 'mentions' | 'deletedAt'>,
+  candidates: Array<Pick<MentionCandidate, 'id' | 'fullName'>>
+): string[] {
+  if (comment.deletedAt || !comment.mentions?.length) return [];
+  const byId = new Map<string, string>();
+  for (const c of candidates) {
+    if (c.id && c.fullName) byId.set(c.id, c.fullName);
+  }
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const m of comment.mentions) {
+    const name = m.fullName || byId.get(m.mentionedId);
+    if (name && !seen.has(m.mentionedId)) {
+      seen.add(m.mentionedId);
+      names.push(name);
+    }
+  }
+  return names;
+}
+
 export function canEditComment(
   comment: Pick<CommentItem, 'authorId' | 'deletedAt'>,
   viewer: { userId?: string | null; isActive?: boolean }
