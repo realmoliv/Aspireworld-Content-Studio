@@ -59,11 +59,24 @@ export type ChecklistItem = {
   done: boolean;
 };
 
+export type CommentMention = {
+  mentionedId: string;
+  fullName?: string | null;
+};
+
 export type CommentItem = {
   id?: string;
+  itemId?: string | null;
+  leadId?: string | null;
+  authorId?: string | null;
   author: string;
   text: string;
   time: string;
+  createdAt?: string;
+  updatedAt?: string;
+  deletedAt?: string | null;
+  deletedBy?: string | null;
+  mentions?: CommentMention[];
 };
 
 export type TeamMember = {
@@ -72,6 +85,7 @@ export type TeamMember = {
   role: string;
   avatar_initials: string;
   avatar_url?: string | null;
+  is_active?: boolean | null;
 };
 
 export type Item = {

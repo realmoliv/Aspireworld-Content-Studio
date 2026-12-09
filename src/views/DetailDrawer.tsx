@@ -1,7 +1,8 @@
-import { useState, useEffect } from 'react';
-import type { Item, ContentType, Pillar, TeamMember } from '@/types';
+import { useState, useEffect, useRef } from 'react';
+import type { Item, ContentType, Pillar, TeamMember, CommentItem } from '@/types';
 import { Button, Field, Input, Textarea, Select, Pill, Avatar } from '@/components/ui';
 import { AssetUploadManager } from '@/components/AssetUploadManager';
+import { MentionTextarea } from '@/components/MentionTextarea';
 import { ReferenceEmbedPreview } from '@/components/ReferenceEmbedPreview';
 import { types, pillars, statuses, specMap, slug, getChecklistForType, getUserDesignation, getUserTitleCaseDesignation, getTeamMemberAvatar } from '@/constants';
 import {
@@ -13,6 +14,22 @@ import {
   validateDelayRevisionInput,
 } from '@/lib/accountability';
 import type { AccountabilityActionResult, ItemDelayHistoryState } from '@/hooks/useAccountability';
+import {
+  COMMENT_MAX_LENGTH,
+  canEditComment,
+  canSoftDeleteComment,
+  formatCommentDisplayBody,
+  formatCommentTimestamp,
+  hydrateSelectedMentionsForEdit,
+  isCommentDeleted,
+  isCommentEdited,
+  resolveCommentMentionsForSubmission,
+  resolveMentionDisplayNames,
+  validateCommentBody,
+  type MentionCandidate,
+  type SelectedMention,
+  type ServiceResult,
+} from '@/lib/comments';
 
 function parseCarouselSlides(onScreen: string): string[] {
   if (!onScreen || !onScreen.trim()) return [''];
@@ -54,7 +71,19 @@ interface DetailDrawerProps {
   canDelete?: boolean;
   onUploadAsset?: (file: File, version: string) => Promise<any>;
   onDeleteAsset?: (assetId: string, storagePath?: string | null) => Promise<void>;
-  onAddComment?: (text: string) => void;
+  onAddComment?: (
+    text: string,
+    selectedMentions?: SelectedMention[]
+  ) => Promise<ServiceResult<CommentItem>> | void;
+  onEditComment?: (
+    commentId: string,
+    text: string,
+    selectedMentions?: SelectedMention[]
+  ) => Promise<ServiceResult<CommentItem>>;
+  onDeleteComment?: (commentId: string) => Promise<ServiceResult<CommentItem>>;
+  onRefreshComments?: () => Promise<ServiceResult<CommentItem[]>>;
+  mentionCandidates?: MentionCandidate[];
+  mentionCandidatesError?: string | null;
   onDelete?: () => void;
   viewerRole?: {
     isDemoMode: boolean;
@@ -101,6 +130,11 @@ export function DetailDrawer({
   onUploadAsset,
   onDeleteAsset,
   onAddComment,
+  onEditComment,
+  onDeleteComment,
+  onRefreshComments,
+  mentionCandidates = [],
+  mentionCandidatesError = null,
   onDelete,
   viewerRole,
   accountability,
@@ -108,6 +142,20 @@ export function DetailDrawer({
   const effectiveCanDelete = canDelete ?? isAdmin;
   const [tab, setTab] = useState<'brief' | 'copy' | 'shots' | 'assets' | 'review' | 'delays'>('brief');
   const [comment, setComment] = useState('');
+  const [createSelectedMentions, setCreateSelectedMentions] = useState<SelectedMention[]>([]);
+  const [commentSubmitting, setCommentSubmitting] = useState(false);
+  const [commentError, setCommentError] = useState<string | null>(null);
+  const [commentsLoading, setCommentsLoading] = useState(false);
+  const [commentsLoadError, setCommentsLoadError] = useState<string | null>(null);
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
+  const [editingBody, setEditingBody] = useState('');
+  const [editSelectedMentions, setEditSelectedMentions] = useState<SelectedMention[]>([]);
+  const [editSubmitting, setEditSubmitting] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [confirmDeleteCommentId, setConfirmDeleteCommentId] = useState<string | null>(null);
+  const [deletingCommentId, setDeletingCommentId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const commentSubmitLockRef = useRef(false);
   const [initialDueDateInput, setInitialDueDateInput] = useState(item.dueDate || '');
   const [revisedDateInput, setRevisedDateInput] = useState('');
   const [delayReasonInput, setDelayReasonInput] = useState('');
@@ -129,6 +177,21 @@ export function DetailDrawer({
     setExcusingEventId(null);
     setExcuseReasonInput('');
     setExcuseError(null);
+    setComment('');
+    setCreateSelectedMentions([]);
+    setCommentSubmitting(false);
+    setCommentError(null);
+    setCommentsLoading(false);
+    setCommentsLoadError(null);
+    setEditingCommentId(null);
+    setEditingBody('');
+    setEditSelectedMentions([]);
+    setEditSubmitting(false);
+    setEditError(null);
+    setConfirmDeleteCommentId(null);
+    setDeletingCommentId(null);
+    setDeleteError(null);
+    commentSubmitLockRef.current = false;
   }, [item.id, item.type]);
 
   useEffect(() => {
@@ -171,19 +234,127 @@ export function DetailDrawer({
     setToast('Brief copied for sharing.');
   };
 
-  const addComment = () => {
-    if (!canComment || !comment.trim()) return;
-    if (onAddComment) {
-      onAddComment(comment);
-    } else {
-      onUpdate({
-        comments: [
-          ...item.comments,
-          { author: currentUserName || 'Team Member', text: comment, time: 'Now' },
-        ],
-      });
+  const refreshCommentsThread = async () => {
+    if (!onRefreshComments) return;
+    setCommentsLoading(true);
+    setCommentsLoadError(null);
+    try {
+      const res = await onRefreshComments();
+      if (res && !res.ok) {
+        setCommentsLoadError(res.error);
+      }
+    } catch (err: any) {
+      setCommentsLoadError(err?.message || 'Unable to load comments.');
+    } finally {
+      setCommentsLoading(false);
     }
-    setComment('');
+  };
+
+  const addComment = async () => {
+    if (!canComment || commentSubmitLockRef.current || commentSubmitting) return;
+    const bodyCheck = validateCommentBody(comment);
+    if (!bodyCheck.ok) {
+      setCommentError(bodyCheck.error);
+      return;
+    }
+
+    const mentionCheck = resolveCommentMentionsForSubmission({
+      body: bodyCheck.trimmed,
+      selectedMentions: createSelectedMentions,
+      activeCandidates: mentionCandidates,
+      candidatesError: mentionCandidatesError,
+    });
+    if (!mentionCheck.ok) {
+      setCommentError(mentionCheck.error);
+      return;
+    }
+
+    commentSubmitLockRef.current = true;
+    setCommentSubmitting(true);
+    setCommentError(null);
+
+    try {
+      if (onAddComment) {
+        const res = await onAddComment(bodyCheck.trimmed, createSelectedMentions);
+        if (res && !res.ok) {
+          setCommentError(res.error);
+          return;
+        }
+      } else {
+        onUpdate({
+          comments: [
+            ...item.comments,
+            { author: currentUserName || 'Team Member', text: bodyCheck.trimmed, time: 'Now' },
+          ],
+        });
+      }
+      setComment('');
+      setCreateSelectedMentions([]);
+    } catch (err: any) {
+      setCommentError(err?.message || 'Unable to post comment.');
+    } finally {
+      commentSubmitLockRef.current = false;
+      setCommentSubmitting(false);
+    }
+  };
+
+  const handleSaveCommentEdit = async (commentId: string) => {
+    if (!onEditComment || editSubmitting) return;
+    const bodyCheck = validateCommentBody(editingBody);
+    if (!bodyCheck.ok) {
+      setEditError(bodyCheck.error);
+      return;
+    }
+
+    const mentionCheck = resolveCommentMentionsForSubmission({
+      body: bodyCheck.trimmed,
+      selectedMentions: editSelectedMentions,
+      activeCandidates: mentionCandidates,
+      candidatesError: mentionCandidatesError,
+    });
+    if (!mentionCheck.ok) {
+      setEditError(mentionCheck.error);
+      return;
+    }
+
+    setEditSubmitting(true);
+    setEditError(null);
+    try {
+      const res = await onEditComment(commentId, bodyCheck.trimmed, editSelectedMentions);
+      if (!res.ok) {
+        setEditError(res.error);
+        return;
+      }
+      setEditingCommentId(null);
+      setEditingBody('');
+      setEditSelectedMentions([]);
+    } catch (err: any) {
+      setEditError(err?.message || 'Unable to update comment.');
+    } finally {
+      setEditSubmitting(false);
+    }
+  };
+
+  const handleConfirmDeleteComment = async (commentId: string) => {
+    if (!onDeleteComment || deletingCommentId) return;
+    setDeletingCommentId(commentId);
+    setDeleteError(null);
+    try {
+      const res = await onDeleteComment(commentId);
+      if (!res.ok) {
+        setDeleteError(res.error);
+        return;
+      }
+      setConfirmDeleteCommentId(null);
+      if (editingCommentId === commentId) {
+        setEditingCommentId(null);
+        setEditingBody('');
+      }
+    } catch (err: any) {
+      setDeleteError(err?.message || 'Unable to delete comment.');
+    } finally {
+      setDeletingCommentId(null);
+    }
   };
 
   return (
@@ -709,38 +880,253 @@ export function DetailDrawer({
               </div>
 
               <div className="comments">
-                <span className="eyebrow">REVIEW THREAD</span>
-                {item.comments.map((c, idx) => {
-                  const authorAvatar = getTeamMemberAvatar(c.author, teamMembers);
-                  return (
-                    <div key={idx}>
-                      <Avatar
-                        src={authorAvatar.avatarUrl}
-                        initials={authorAvatar.initials}
-                        name={c.author}
-                      />
-                      <p>
-                        <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
-                          {c.author}
-                          <span className="comment-role-tag">{getUserDesignation(c.author)}</span>
-                        </strong>
-                        <small>{c.time}</small>
-                        {c.text}
-                      </p>
-                    </div>
-                  );
-                })}
+                <div className="comments-header">
+                  <span className="eyebrow">REVIEW THREAD</span>
+                  {onRefreshComments && (
+                    <Button
+                      variant="secondary"
+                      disabled={commentsLoading}
+                      onClick={() => void refreshCommentsThread()}
+                    >
+                      {commentsLoading ? 'REFRESHING...' : 'REFRESH'}
+                    </Button>
+                  )}
+                </div>
+
+                {commentsLoadError && (
+                  <p className="comment-error-banner" role="alert">
+                    <span>{commentsLoadError}</span>
+                    {onRefreshComments && (
+                      <Button variant="secondary" onClick={() => void refreshCommentsThread()}>
+                        RETRY
+                      </Button>
+                    )}
+                  </p>
+                )}
+
+                {commentsLoading && item.comments.length === 0 ? (
+                  <p className="comment-empty-state">Loading comments...</p>
+                ) : item.comments.length === 0 ? (
+                  <p className="comment-empty-state">No comments yet.</p>
+                ) : (
+                  item.comments.map((c, idx) => {
+                    const authorAvatar = getTeamMemberAvatar(c.author, teamMembers);
+                    const deleted = isCommentDeleted(c);
+                    const edited = isCommentEdited(c);
+                    const mentionNames = resolveMentionDisplayNames(c, mentionCandidates);
+                    const viewerCtx = {
+                      userId: viewerRole?.userId ?? null,
+                      isAdmin,
+                      isActive: canComment,
+                    };
+                    const canEdit = Boolean(c.id && onEditComment && canEditComment(c, viewerCtx));
+                    const canRemove = Boolean(
+                      c.id && onDeleteComment && canSoftDeleteComment(c, viewerCtx)
+                    );
+                    const isEditing = Boolean(c.id && editingCommentId === c.id);
+                    const isConfirmingDelete = Boolean(c.id && confirmDeleteCommentId === c.id);
+                    const isDeletingThis = Boolean(c.id && deletingCommentId === c.id);
+
+                    return (
+                      <div
+                        key={c.id || idx}
+                        className={deleted ? 'comment-row comment-row-deleted' : 'comment-row'}
+                      >
+                        <Avatar
+                          src={authorAvatar.avatarUrl}
+                          initials={authorAvatar.initials}
+                          name={c.author}
+                        />
+                        <div className="comment-content">
+                          <div className="comment-meta">
+                            <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                              {c.author}
+                              <span className="comment-role-tag">{getUserDesignation(c.author)}</span>
+                            </strong>
+                            <small>
+                              {formatCommentTimestamp(c)}
+                              {edited && <span className="comment-edited-tag"> · (edited)</span>}
+                              {deleted && <span className="comment-deleted-tag"> · Deleted</span>}
+                            </small>
+                          </div>
+
+                          {isEditing && c.id ? (
+                            <div className="comment-edit-box">
+                              <MentionTextarea
+                                ariaLabel="Edit comment"
+                                rows={3}
+                                maxLength={COMMENT_MAX_LENGTH}
+                                value={editingBody}
+                                disabled={editSubmitting}
+                                candidates={mentionCandidates}
+                                candidatesError={mentionCandidatesError}
+                                selectedMentions={editSelectedMentions}
+                                onSelectedMentionsChange={setEditSelectedMentions}
+                                onChange={(nextVal) => {
+                                  setEditingBody(nextVal);
+                                  if (editError) setEditError(null);
+                                }}
+                              />
+                              <div className="comment-composer-meta">
+                                <small>
+                                  {editingBody.trim().length} / {COMMENT_MAX_LENGTH}
+                                </small>
+                              </div>
+                              {editError && (
+                                <p className="comment-error-text" role="alert">
+                                  {editError}
+                                </p>
+                              )}
+                              <div className="comment-inline-actions">
+                                <Button
+                                  disabled={editSubmitting || !editingBody.trim()}
+                                  onClick={() => void handleSaveCommentEdit(c.id!)}
+                                >
+                                  {editSubmitting ? 'SAVING...' : 'SAVE'}
+                                </Button>
+                                <Button
+                                  variant="secondary"
+                                  disabled={editSubmitting}
+                                  onClick={() => {
+                                    setEditingCommentId(null);
+                                    setEditingBody('');
+                                    setEditSelectedMentions([]);
+                                    setEditError(null);
+                                  }}
+                                >
+                                  CANCEL
+                                </Button>
+                              </div>
+                            </div>
+                          ) : (
+                            <p className={deleted ? 'comment-body comment-body-deleted' : 'comment-body'}>
+                              {formatCommentDisplayBody(c)}
+                            </p>
+                          )}
+
+                          {!deleted && mentionNames.length > 0 && (
+                            <div className="comment-mentions-list" aria-label="Mentioned members">
+                              {mentionNames.map((name) => (
+                                <span key={name} className="comment-mention-chip">
+                                  @{name}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          {!deleted && !isEditing && (canEdit || canRemove) && c.id && (
+                            <div className="comment-actions-row">
+                              {canEdit && !isConfirmingDelete && (
+                                <button
+                                  type="button"
+                                  className="comment-action-btn"
+                                  onClick={() => {
+                                    setEditingCommentId(c.id!);
+                                    setEditingBody(c.text);
+                                    setEditSelectedMentions(
+                                      hydrateSelectedMentionsForEdit(
+                                        c.mentions,
+                                        mentionCandidates,
+                                        teamMembers
+                                      )
+                                    );
+                                    setEditError(null);
+                                    setConfirmDeleteCommentId(null);
+                                    setDeleteError(null);
+                                  }}
+                                >
+                                  Edit
+                                </button>
+                              )}
+                              {canRemove && !isConfirmingDelete && (
+                                <button
+                                  type="button"
+                                  className="comment-action-btn comment-action-danger"
+                                  onClick={() => {
+                                    setConfirmDeleteCommentId(c.id!);
+                                    setDeleteError(null);
+                                  }}
+                                >
+                                  Delete
+                                </button>
+                              )}
+                              {isConfirmingDelete && (
+                                <div className="comment-delete-confirm">
+                                  <span>Delete this comment?</span>
+                                  <Button
+                                    variant="secondary"
+                                    disabled={isDeletingThis}
+                                    onClick={() => void handleConfirmDeleteComment(c.id!)}
+                                  >
+                                    {isDeletingThis ? 'DELETING...' : 'CONFIRM DELETE'}
+                                  </Button>
+                                  <Button
+                                    variant="secondary"
+                                    disabled={isDeletingThis}
+                                    onClick={() => {
+                                      setConfirmDeleteCommentId(null);
+                                      setDeleteError(null);
+                                    }}
+                                  >
+                                    CANCEL
+                                  </Button>
+                                  {deleteError && (
+                                    <p className="comment-error-text" role="alert">
+                                      {deleteError}
+                                    </p>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+
                 {canComment && (
-                  <>
+                  <div className="comment-composer">
                     <Field label="ADD COMMENT">
-                      <Textarea
+                      <MentionTextarea
+                        ariaLabel="Add comment"
                         rows={3}
+                        maxLength={COMMENT_MAX_LENGTH}
                         value={comment}
-                        onChange={(e) => setComment(e.target.value)}
+                        disabled={commentSubmitting}
+                        placeholder="Write a comment... Type @ to mention a team member"
+                        candidates={mentionCandidates}
+                        candidatesError={mentionCandidatesError}
+                        selectedMentions={createSelectedMentions}
+                        onSelectedMentionsChange={setCreateSelectedMentions}
+                        onChange={(nextVal) => {
+                          setComment(nextVal);
+                          if (commentError) setCommentError(null);
+                        }}
                       />
                     </Field>
-                    <Button onClick={addComment}>POST COMMENT</Button>
-                  </>
+                    <div className="comment-composer-meta">
+                      <small>
+                        {comment.trim().length} / {COMMENT_MAX_LENGTH}
+                      </small>
+                    </div>
+                    {mentionCandidatesError && (
+                      <p className="comment-warning-text" role="status">
+                        Mention directory unavailable — you can still post plain comments without @mentions.
+                      </p>
+                    )}
+                    {commentError && (
+                      <p className="comment-error-text" role="alert">
+                        {commentError}
+                      </p>
+                    )}
+                    <Button
+                      disabled={commentSubmitting || !comment.trim()}
+                      onClick={() => void addComment()}
+                    >
+                      {commentSubmitting ? 'POSTING...' : 'POST COMMENT'}
+                    </Button>
+                  </div>
                 )}
               </div>
 

@@ -991,17 +991,103 @@ function ContentStudioApp() {
               setToast('Asset removed.');
             }
           }}
-          onAddComment={(text) => {
-            if (!canComment) return;
+          mentionCandidates={studio.mentionCandidates}
+          mentionCandidatesError={studio.mentionCandidatesError}
+          onRefreshComments={
+            isConnected ? () => studio.loadItemComments(selected.id) : undefined
+          }
+          onAddComment={async (text, selectedMentions) => {
+            if (!canComment) return { ok: false, error: 'Not authorized to comment.' };
             const author = profile?.full_name || (user?.email ? user.email.split('@')[0] : 'Team Member');
             if (isConnected) {
-              studio.addComment(selected.id, text, author);
-            } else {
-              updateItem(selected.id, {
-                comments: [...selected.comments, { author, text, time: 'Now' }],
-              });
+              const res = await studio.addComment(selected.id, text, author, undefined, selectedMentions);
+              if (!res.ok) setToast(res.error);
+              return res;
             }
+            const demoComment = {
+              id: `demo-comment-${Date.now()}`,
+              itemId: selected.id,
+              authorId: user?.id ?? null,
+              author,
+              text,
+              time: 'Now',
+              createdAt: new Date().toISOString(),
+              deletedAt: null,
+              mentions: (selectedMentions || []).map((m) => ({
+                mentionedId: m.id,
+                fullName: m.fullName,
+              })),
+            };
+            updateItem(selected.id, {
+              comments: [...selected.comments, demoComment],
+            });
+            return { ok: true, data: demoComment };
           }}
+          onEditComment={
+            isConnected
+              ? async (commentId, text, selectedMentions) => {
+                  const res = await studio.editComment(
+                    selected.id,
+                    commentId,
+                    text,
+                    undefined,
+                    selectedMentions
+                  );
+                  if (!res.ok) setToast(res.error);
+                  return res;
+                }
+              : async (commentId, text, selectedMentions) => {
+                  let updated: any = null;
+                  updateItem(selected.id, {
+                    comments: selected.comments.map((c) => {
+                      if (c.id === commentId) {
+                        updated = {
+                          ...c,
+                          text,
+                          updatedAt: new Date().toISOString(),
+                          mentions: (selectedMentions || []).map((m) => ({
+                            mentionedId: m.id,
+                            fullName: m.fullName,
+                          })),
+                        };
+                        return updated;
+                      }
+                      return c;
+                    }),
+                  });
+                  return updated
+                    ? { ok: true, data: updated }
+                    : { ok: false, error: 'Comment not found.' };
+                }
+          }
+          onDeleteComment={
+            isConnected
+              ? async (commentId) => {
+                  const res = await studio.deleteComment(selected.id, commentId);
+                  if (!res.ok) setToast(res.error);
+                  return res;
+                }
+              : async (commentId) => {
+                  let deleted: any = null;
+                  updateItem(selected.id, {
+                    comments: selected.comments.map((c) => {
+                      if (c.id === commentId) {
+                        deleted = {
+                          ...c,
+                          text: '[Comment deleted]',
+                          deletedAt: new Date().toISOString(),
+                          mentions: [],
+                        };
+                        return deleted;
+                      }
+                      return c;
+                    }),
+                  });
+                  return deleted
+                    ? { ok: true, data: deleted }
+                    : { ok: false, error: 'Comment not found.' };
+                }
+          }
         />
       )}
     </AppLayout>
