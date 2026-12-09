@@ -166,8 +166,27 @@ CREATE TRIGGER trg_protect_notification_fields
   BEFORE UPDATE ON public.notifications
   FOR EACH ROW EXECUTE FUNCTION public.protect_notification_fields();
 
--- Always resolve author_name from profiles on INSERT (prevents direct-INSERT spoofing)
--- and populate notifications.comment_id = NEW.id.
+-- Always resolve author_name from profiles on BEFORE INSERT (prevents direct-INSERT spoofing).
+CREATE OR REPLACE FUNCTION public.set_comment_author_name()
+RETURNS TRIGGER AS $$
+DECLARE
+  v_actor_name TEXT := 'Team Member';
+BEGIN
+  SELECT COALESCE(NULLIF(TRIM(full_name), ''), 'Team Member') INTO v_actor_name
+  FROM public.profiles
+  WHERE id = NEW.author_id;
+  v_actor_name := COALESCE(v_actor_name, 'Team Member');
+  NEW.author_name := v_actor_name;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+
+DROP TRIGGER IF EXISTS trg_comment_author_name ON public.item_comments;
+CREATE TRIGGER trg_comment_author_name
+  BEFORE INSERT ON public.item_comments
+  FOR EACH ROW EXECUTE FUNCTION public.set_comment_author_name();
+
+-- AFTER INSERT so NEW.id already exists in item_comments for notifications.comment_id FK.
 CREATE OR REPLACE FUNCTION public.handle_comment_collaboration_events()
 RETURNS TRIGGER AS $$
 DECLARE
@@ -179,12 +198,7 @@ DECLARE
   v_action_url TEXT;
   v_now_ts TEXT;
 BEGIN
-  SELECT COALESCE(NULLIF(TRIM(full_name), ''), 'Team Member') INTO v_actor_name
-  FROM public.profiles
-  WHERE id = NEW.author_id;
-  v_actor_name := COALESCE(v_actor_name, 'Team Member');
-  NEW.author_name := v_actor_name;
-
+  v_actor_name := COALESCE(NULLIF(TRIM(NEW.author_name), ''), 'Team Member');
   v_now_ts := to_char(clock_timestamp(), 'YYYYMMDDHH24MISSUS');
 
   IF NEW.item_id IS NOT NULL THEN
@@ -230,7 +244,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
 
 DROP TRIGGER IF EXISTS trg_comment_collaboration_events ON public.item_comments;
 CREATE TRIGGER trg_comment_collaboration_events
-  BEFORE INSERT ON public.item_comments
+  AFTER INSERT ON public.item_comments
   FOR EACH ROW EXECUTE FUNCTION public.handle_comment_collaboration_events();
 
 -- Populate notifications.comment_id = v_comment.id on mention notifications.
