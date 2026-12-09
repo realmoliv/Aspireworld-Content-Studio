@@ -20,7 +20,10 @@ const dbTypesSrc = fs.readFileSync(
 test('G6.2 migration adds soft-delete columns, body constraints, and revokes client DELETE', () => {
   assert.match(migrationSql, /ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ/);
   assert.match(migrationSql, /ADD COLUMN IF NOT EXISTS deleted_by UUID REFERENCES public\.profiles\(id\)/);
-  assert.match(migrationSql, /CHECK \(char_length\(trim\(body\)\) > 0 AND char_length\(body\) <= 2000\)/);
+  assert.match(
+    migrationSql,
+    /ALTER TABLE public\.item_comments\s+ADD CONSTRAINT chk_comment_body_valid\s+CHECK \(char_length\(trim\(body\)\) > 0 AND char_length\(body\) <= 2000\) NOT VALID;/
+  );
   assert.match(migrationSql, /DROP POLICY IF EXISTS "comments: delete scoped" ON public\.item_comments;/);
   assert.match(migrationSql, /REVOKE DELETE ON public\.item_comments FROM authenticated;/);
 });
@@ -113,11 +116,30 @@ test('[Static SQL Contract] G6.2.1c blocks author_name spoofing on direct INSERT
 test('[Static SQL Contract] G6.2.1c uses NOT VALID for chk_comment_body_valid and tightens notification redaction suffix', () => {
   assert.match(
     hardeningSql,
-    /ADD CONSTRAINT chk_comment_body_valid\s+CHECK \(char_length\(trim\(body\)\) > 0 AND char_length\(body\) <= 2000\) NOT VALID;/
+    /ALTER TABLE public\.item_comments\s+ADD CONSTRAINT chk_comment_body_valid\s+CHECK \(char_length\(trim\(body\)\) > 0 AND char_length\(body\) <= 2000\) NOT VALID;/
   );
   assert.match(hardeningSql, /\(OLD\.comment_id IS DISTINCT FROM NEW\.comment_id\)/);
   assert.match(
     hardeningSql,
     /v_is_redaction := \(\s*current_user NOT IN \('authenticated', 'anon'\)\s*AND OLD\.event_type IN \('comment_added', 'mention'\)\s*AND NEW\.message LIKE '%\[Comment deleted\]'\s*\);/
   );
+});
+
+test('[Static SQL Contract] Ordered G6.2 migration sequence never synchronously validates chk_comment_body_valid', () => {
+  const ordered = [
+    { name: '20261208000000_g6_2_comments_mentions.sql', sql: migrationSql },
+    { name: '20261209000000_g6_2_comment_hardening.sql', sql: hardeningSql },
+  ];
+  for (const { name, sql } of ordered) {
+    assert.match(
+      sql,
+      /ALTER TABLE public\.item_comments\s+ADD CONSTRAINT chk_comment_body_valid\s+CHECK \(char_length\(trim\(body\)\) > 0 AND char_length\(body\) <= 2000\) NOT VALID;/,
+      `${name} must add chk_comment_body_valid with NOT VALID`
+    );
+    assert.doesNotMatch(
+      sql,
+      /VALIDATE\s+CONSTRAINT\s+chk_comment_body_valid/i,
+      `${name} must not run VALIDATE CONSTRAINT chk_comment_body_valid`
+    );
+  }
 });

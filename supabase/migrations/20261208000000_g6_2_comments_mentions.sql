@@ -18,7 +18,7 @@ ALTER TABLE public.item_comments
 
 ALTER TABLE public.item_comments
   ADD CONSTRAINT chk_comment_body_valid
-  CHECK (char_length(trim(body)) > 0 AND char_length(body) <= 2000);
+  CHECK (char_length(trim(body)) > 0 AND char_length(body) <= 2000) NOT VALID;
 
 CREATE INDEX IF NOT EXISTS idx_item_comments_active_item
   ON public.item_comments(item_id, created_at ASC)
