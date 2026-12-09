@@ -995,7 +995,9 @@ function ContentStudioApp() {
             if (!canComment) return;
             const author = profile?.full_name || (user?.email ? user.email.split('@')[0] : 'Team Member');
             if (isConnected) {
-              studio.addComment(selected.id, text, author);
+              void studio.addComment(selected.id, text, author).then((res) => {
+                if (!res.ok) setToast(res.error);
+              });
             } else {
               updateItem(selected.id, {
                 comments: [...selected.comments, { author, text, time: 'Now' }],

@@ -3,8 +3,19 @@ import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { uploadAssetFile, deleteAssetFile, getSignedAssetUrl, formatFileSize } from '@/lib/storage';
 import { getChecklistForType, defaultTeamMembers, getTeamMemberAvatar } from '@/constants';
 import type { Database } from '@/lib/database.types';
-import type { TeamMember, Lead, LeadActivity } from '@/types';
+import type { TeamMember, Lead, LeadActivity, CommentItem } from '@/types';
 import { getLocalTodayDate, validateNewLeadForm, type NewLeadInput } from '@/lib/leadValidation';
+import {
+  createComment,
+  editComment as editCommentService,
+  fetchActiveMentionCandidates,
+  fetchComments,
+  mapCommentRowToCommentItem,
+  softDeleteComment,
+  validateCommentBody,
+  type MentionCandidate,
+  type ServiceResult,
+} from '@/lib/comments';
 
 export type Screen = 'calendar' | 'board' | 'references' | 'templates' | 'planner' | 'leads';
 export type Status =
@@ -89,12 +100,7 @@ export type Item = {
     label: string;
     done: boolean;
   }[];
-  comments: {
-    id?: string;
-    author: string;
-    text: string;
-    time: string;
-  }[];
+  comments: CommentItem[];
   verifyDate?: boolean;
 };
 
@@ -180,6 +186,8 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
   const [items, setItems] = useState<Item[]>([]);
   const [leads, setLeads] = useState<Lead[]>([]);
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>(defaultTeamMembers);
+  const [mentionCandidates, setMentionCandidates] = useState<MentionCandidate[]>([]);
+  const [mentionCandidatesError, setMentionCandidatesError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [dbTablesMissing, setDbTablesMissing] = useState(false);
@@ -226,6 +234,23 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     }
   }, [enabled]);
 
+  const refreshMentionCandidates = useCallback(async (): Promise<MentionCandidate[]> => {
+    if (!isSupabaseConfigured || !enabled) {
+      setMentionCandidates([]);
+      setMentionCandidatesError(null);
+      return [];
+    }
+    const res = await fetchActiveMentionCandidates(supabase, 'item');
+    if (!res.ok) {
+      setMentionCandidates([]);
+      setMentionCandidatesError(res.error);
+      return [];
+    }
+    setMentionCandidates(res.data);
+    setMentionCandidatesError(null);
+    return res.data;
+  }, [enabled]);
+
   // Fetch all items with relations from Supabase
   const fetchItems = useCallback(async () => {
     if (!isSupabaseConfigured || !enabled) {
@@ -244,9 +269,17 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
             item_checklist(*),
             item_comments(
               id,
+              item_id,
+              lead_id,
+              author_id,
+              author_name,
               body,
               created_at,
-              author:profiles(full_name)
+              updated_at,
+              deleted_at,
+              deleted_by,
+              author:profiles!item_comments_author_id_fkey(full_name),
+              comment_mentions(mentioned_id)
             )
           `)
           .order('post_date', { ascending: true }),
@@ -347,12 +380,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
           })),
         comments: (row.item_comments || [])
           .sort((a: any, b: any) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
-          .map((c: any) => ({
-            id: c.id,
-            author: c.author?.full_name || 'Team member',
-            text: c.body,
-            time: new Date(c.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          })),
+          .map((c: any) => mapCommentRowToCommentItem(c)),
         verifyDate: row.verify_date,
       };
       });
@@ -457,6 +485,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         if (cancelled) return;
         await Promise.all([
           fetchItems(),
+          refreshMentionCandidates(),
           canAccessLeads ? fetchLeads(members) : Promise.resolve(setLeads([])),
         ]);
       } catch {
@@ -473,7 +502,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     return () => {
       cancelled = true;
     };
-  }, [userId, enabled, canAccessLeads, fetchItems, fetchTeamMembers]);
+  }, [userId, enabled, canAccessLeads, fetchItems, fetchTeamMembers, refreshMentionCandidates]);
 
   // Mutations
   const updateItem = async (id: string, patch: Partial<Item>): Promise<{ ok: boolean; error?: string }> => {
@@ -802,39 +831,178 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     }
   };
 
-  const addComment = async (itemId: string, text: string, authorName = 'Team member') => {
-    if (!enabled || !canComment) return;
+  const loadItemComments = useCallback(
+    async (itemId: string): Promise<ServiceResult<CommentItem[]>> => {
+      if (!enabled) {
+        return { ok: false, error: 'Studio access is disabled.' };
+      }
+      if (!isSupabaseConfigured || !userId) {
+        const existing = items.find((i) => i.id === itemId)?.comments ?? [];
+        return { ok: true, data: existing };
+      }
+      const res = await fetchComments(supabase, { itemId });
+      if (res.ok) {
+        setItems((curr) =>
+          curr.map((i) => (i.id === itemId ? { ...i, comments: res.data } : i))
+        );
+      }
+      return res;
+    },
+    [enabled, userId, items]
+  );
 
-    const newComment = {
-      id: `c${Date.now()}`,
-      author: authorName,
-      text,
-      time: 'Just now',
-    };
+  const addComment = async (
+    itemId: string,
+    text: string,
+    authorName = 'Team member',
+    mentionedIds?: string[]
+  ): Promise<ServiceResult<CommentItem>> => {
+    if (!enabled || !canComment) {
+      return { ok: false, error: 'Not authorized to comment.' };
+    }
+
+    const bodyCheck = validateCommentBody(text);
+    if (!bodyCheck.ok) {
+      return { ok: false, error: bodyCheck.error };
+    }
 
     if (!isSupabaseConfigured || !userId) {
+      const demoComment: CommentItem = {
+        id: `demo-comment-${Date.now()}`,
+        itemId,
+        authorId: userId ?? null,
+        author: authorName,
+        text: bodyCheck.trimmed,
+        time: 'Just now',
+        createdAt: new Date().toISOString(),
+        deletedAt: null,
+        mentions: [],
+      };
       setItems((curr) =>
-        curr.map((i) => (i.id === itemId ? { ...i, comments: [...i.comments, newComment] } : i))
+        curr.map((i) => (i.id === itemId ? { ...i, comments: [...i.comments, demoComment] } : i))
       );
-      return;
+      return { ok: true, data: demoComment };
     }
 
-    try {
-      const { error: commentErr } = await supabase.from('item_comments').insert({
-        item_id: itemId,
-        author_id: userId,
-        body: text,
-      });
-      if (commentErr) {
-        console.error('Error adding comment to Supabase:', commentErr);
-        return;
-      }
-      setItems((curr) =>
-        curr.map((i) => (i.id === itemId ? { ...i, comments: [...i.comments, newComment] } : i))
-      );
-    } catch (e) {
-      console.error('Error adding comment to Supabase:', e);
+    const res = await createComment(supabase, {
+      itemId,
+      body: bodyCheck.trimmed,
+      mentionedIds,
+      activeCandidates: mentionCandidates,
+    });
+    if (!res.ok) {
+      return res;
     }
+
+    setItems((curr) =>
+      curr.map((i) => (i.id === itemId ? { ...i, comments: [...i.comments, res.data] } : i))
+    );
+    return res;
+  };
+
+  const editComment = async (
+    itemId: string,
+    commentId: string,
+    text: string,
+    mentionedIds?: string[]
+  ): Promise<ServiceResult<CommentItem>> => {
+    if (!enabled || !canComment) {
+      return { ok: false, error: 'Not authorized to edit comments.' };
+    }
+
+    const existing = items
+      .find((i) => i.id === itemId)
+      ?.comments.find((c) => c.id === commentId);
+    if (existing?.deletedAt) {
+      return { ok: false, error: 'Deleted comments cannot be edited.' };
+    }
+
+    if (!isSupabaseConfigured || !userId) {
+      const bodyCheck = validateCommentBody(text);
+      if (!bodyCheck.ok) return { ok: false, error: bodyCheck.error };
+      const updated: CommentItem = {
+        ...(existing || { author: 'Team member', time: 'Now' }),
+        id: commentId,
+        text: bodyCheck.trimmed,
+        updatedAt: new Date().toISOString(),
+      };
+      setItems((curr) =>
+        curr.map((i) =>
+          i.id === itemId
+            ? { ...i, comments: i.comments.map((c) => (c.id === commentId ? updated : c)) }
+            : i
+        )
+      );
+      return { ok: true, data: updated };
+    }
+
+    const res = await editCommentService(supabase, {
+      commentId,
+      body: text,
+      deletedAt: existing?.deletedAt ?? null,
+      mentionedIds,
+      activeCandidates: mentionCandidates,
+    });
+    if (!res.ok) return res;
+
+    setItems((curr) =>
+      curr.map((i) =>
+        i.id === itemId
+          ? { ...i, comments: i.comments.map((c) => (c.id === commentId ? res.data : c)) }
+          : i
+      )
+    );
+    return res;
+  };
+
+  const deleteComment = async (
+    itemId: string,
+    commentId: string
+  ): Promise<ServiceResult<CommentItem>> => {
+    if (!enabled || !canComment) {
+      return { ok: false, error: 'Not authorized to delete comments.' };
+    }
+
+    const existing = items
+      .find((i) => i.id === itemId)
+      ?.comments.find((c) => c.id === commentId);
+    if (existing?.deletedAt) {
+      return { ok: false, error: 'Comment has already been deleted.' };
+    }
+
+    if (!isSupabaseConfigured || !userId) {
+      const deleted: CommentItem = {
+        ...(existing || { author: 'Team member', time: 'Now' }),
+        id: commentId,
+        text: '[Comment deleted]',
+        deletedAt: new Date().toISOString(),
+        deletedBy: userId ?? null,
+        mentions: [],
+      };
+      setItems((curr) =>
+        curr.map((i) =>
+          i.id === itemId
+            ? { ...i, comments: i.comments.map((c) => (c.id === commentId ? deleted : c)) }
+            : i
+        )
+      );
+      return { ok: true, data: deleted };
+    }
+
+    const res = await softDeleteComment(supabase, {
+      commentId,
+      deletedAt: existing?.deletedAt ?? null,
+    });
+    if (!res.ok) return res;
+
+    setItems((curr) =>
+      curr.map((i) =>
+        i.id === itemId
+          ? { ...i, comments: i.comments.map((c) => (c.id === commentId ? res.data : c)) }
+          : i
+      )
+    );
+    return res;
   };
 
   const updateLead = async (leadId: string, patch: Partial<Lead>) => {
@@ -1158,7 +1326,10 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     },
     updateCopy,
     createItem,
+    loadItemComments,
     addComment,
+    editComment,
+    deleteComment,
     updateLead,
     addLead,
     deleteLead,
@@ -1166,6 +1337,9 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     removeAsset,
     deleteItem,
     teamMembers,
+    mentionCandidates,
+    mentionCandidatesError,
+    refreshMentionCandidates,
     refreshTeamMembers: fetchTeamMembers,
     refreshItems: fetchItems,
     refreshLeads: fetchLeads,
