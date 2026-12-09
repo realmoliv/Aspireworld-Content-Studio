@@ -7,6 +7,11 @@ const migrationSql = fs.readFileSync(
   'utf8'
 );
 
+const hardeningSql = fs.readFileSync(
+  new URL('../../supabase/migrations/20261209000000_g6_2_comment_hardening.sql', import.meta.url),
+  'utf8'
+);
+
 const dbTypesSrc = fs.readFileSync(
   new URL('../../src/lib/database.types.ts', import.meta.url),
   'utf8'
@@ -73,4 +78,46 @@ test('database.types.ts matches G6.2 item_comments columns and RPC signatures', 
   assert.match(dbTypesSrc, /create_item_comment_with_mentions:\s*\{/);
   assert.match(dbTypesSrc, /update_item_comment_with_mentions:\s*\{/);
   assert.match(dbTypesSrc, /soft_delete_item_comment:\s*\{/);
+  assert.match(dbTypesSrc, /notifications:\s*\{[\s\S]*?comment_id: string \| null;/);
+});
+
+test('[Static SQL Contract] G6.2.1c adds notifications.comment_id FK, index, and unique-only historical backfill', () => {
+  assert.match(
+    hardeningSql,
+    /ADD COLUMN IF NOT EXISTS comment_id UUID REFERENCES public\.item_comments\(id\) ON DELETE SET NULL/
+  );
+  assert.match(hardeningSql, /CREATE INDEX IF NOT EXISTS idx_notifications_comment_id/);
+  // Conservative backfill: only when match_count = 1 (identical comments on same parent or edited-then-deleted remain NULL)
+  assert.match(hardeningSql, /COUNT\(\*\) OVER \(PARTITION BY n\.id\) AS match_count/);
+  assert.match(hardeningSql, /AND cm\.match_count = 1/);
+  // Comment and mention notification triggers populate comment_id
+  assert.match(hardeningSql, /INSERT INTO public\.notifications \(\s*user_id, change_event_id, comment_id,/);
+});
+
+test('[Static SQL Contract] G6.2.1c redacts notifications by exact comment_id without greedy regex (preserves colon titles)', () => {
+  assert.doesNotMatch(hardeningSql, /regexp_replace\(/);
+  assert.match(hardeningSql, /WHERE n\.comment_id = p_comment_id/);
+  assert.match(hardeningSql, /left\(n\.message, char_length\(n\.message\) - char_length\(v_legacy_suffix\)\) \|\| ' \[Comment deleted\]'/);
+});
+
+test('[Static SQL Contract] G6.2.1c blocks author_name spoofing on direct INSERT and UPDATE', () => {
+  assert.match(hardeningSql, /\(OLD\.author_name IS DISTINCT FROM NEW\.author_name\)/);
+  assert.match(
+    hardeningSql,
+    /SELECT COALESCE\(NULLIF\(TRIM\(full_name\), ''\), 'Team Member'\) INTO v_actor_name[\s\S]*?FROM public\.profiles[\s\S]*?WHERE id = NEW\.author_id;\s*v_actor_name := COALESCE\(v_actor_name, 'Team Member'\);\s*NEW\.author_name := v_actor_name;/
+  );
+  // Atomic create RPC does not accept an author_name parameter
+  assert.doesNotMatch(migrationSql, /create_item_comment_with_mentions\([^)]*author_name/);
+});
+
+test('[Static SQL Contract] G6.2.1c uses NOT VALID for chk_comment_body_valid and tightens notification redaction suffix', () => {
+  assert.match(
+    hardeningSql,
+    /ADD CONSTRAINT chk_comment_body_valid\s+CHECK \(char_length\(trim\(body\)\) > 0 AND char_length\(body\) <= 2000\) NOT VALID;/
+  );
+  assert.match(hardeningSql, /\(OLD\.comment_id IS DISTINCT FROM NEW\.comment_id\)/);
+  assert.match(
+    hardeningSql,
+    /v_is_redaction := \(\s*current_user NOT IN \('authenticated', 'anon'\)\s*AND OLD\.event_type IN \('comment_added', 'mention'\)\s*AND NEW\.message LIKE '%\[Comment deleted\]'\s*\);/
+  );
 });
