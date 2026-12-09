@@ -225,6 +225,7 @@ async function run() {
       GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
       GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO service_role;
       GRANT SELECT, INSERT, UPDATE, DELETE ON public.items, public.profiles, public.leads TO authenticated;
+      GRANT SELECT ON public.item_assets, public.score_ledger TO authenticated;
     `);
 
     const U_ADMIN = '11111111-1111-1111-1111-111111111111';
@@ -444,6 +445,83 @@ async function run() {
       assert(!(await execSql(asUser('authenticated', U_ADMIN, `PERFORM * FROM public.soft_delete_item_comment('${cid}');`))).ok, 'Double delete rejected');
       assert(!(await execSql(asUser('authenticated', U_ED1, `PERFORM * FROM public.update_item_comment_with_mentions('${cid}', 'Resurrected', '{}');`))).ok, 'Post-delete edit rejected');
       assert(!(await execSql(asUser('authenticated', U_ED1, `INSERT INTO public.comment_mentions (comment_id, mentioned_id) VALUES ('${cid}', '${U_REV}');`))).ok, 'Post-delete mention rejected');
+    });
+
+    // 7. G6.2.5: Self-mention exclusion, multiple mentions, re-added mention, and read-state preservation during redaction
+    await check('7. Mention notifications exclude self, notify multiple recipients once, re-notify when re-added, and preserve read state on redaction', async () => {
+      await mustSql(asUser('authenticated', U_ED1, `
+        PERFORM * FROM public.create_item_comment_with_mentions(
+          '${ITEM_COLON}',
+          'Multi-mention comment',
+          ARRAY['${U_ED1}', '${U_REV}', '${U_ADMIN}']::uuid[]
+        );
+      `), 'create_multi_mention');
+
+      const rows = await mustSql(`SELECT id FROM public.item_comments WHERE body = 'Multi-mention comment'`);
+      const cid = rows[0].id;
+
+      const selfNotifs = await mustSql(`SELECT id FROM public.notifications WHERE comment_id = '${cid}' AND user_id = '${U_ED1}' AND event_type = 'mention'`);
+      assert(selfNotifs.length === 0, 'Author self-mention must not create a notification');
+
+      const revNotifs = await mustSql(`SELECT id, read FROM public.notifications WHERE comment_id = '${cid}' AND user_id = '${U_REV}' AND event_type = 'mention'`);
+      const adminNotifs = await mustSql(`SELECT id FROM public.notifications WHERE comment_id = '${cid}' AND user_id = '${U_ADMIN}' AND event_type = 'mention'`);
+      assert(revNotifs.length === 1 && adminNotifs.length === 1, 'Each eligible mentioned user notified once');
+
+      // Mark U_REV notification as read before removal/redaction
+      await mustSql(asUser('authenticated', U_REV, `
+        UPDATE public.notifications SET read = true WHERE id = '${revNotifs[0].id}';
+      `), 'mark_notif_read');
+
+      // Remove U_REV mention -> no new notification created
+      await mustSql(asUser('authenticated', U_ED1, `
+        PERFORM * FROM public.update_item_comment_with_mentions('${cid}', 'Multi-mention comment', ARRAY['${U_ADMIN}']::uuid[]);
+      `), 'remove_rev_mention');
+      const revAfterRemove = await mustSql(`SELECT id FROM public.notifications WHERE comment_id = '${cid}' AND user_id = '${U_REV}' AND event_type = 'mention'`);
+      assert(revAfterRemove.length === 1, 'Removing mention creates no new notification');
+
+      // Re-add U_REV mention -> creates new notification for the new association
+      await mustSql(asUser('authenticated', U_ED1, `
+        PERFORM * FROM public.update_item_comment_with_mentions('${cid}', 'Multi-mention comment', ARRAY['${U_ADMIN}', '${U_REV}']::uuid[]);
+      `), 'readd_rev_mention');
+      const revAfterReadd = await mustSql(`SELECT id FROM public.notifications WHERE comment_id = '${cid}' AND user_id = '${U_REV}' AND event_type = 'mention'`);
+      assert(revAfterReadd.length === 2, 'Re-adding removed mention creates notification for new association');
+
+      // Soft-delete preserves existing read=true & read_at while redacting message
+      await mustSql(asUser('authenticated', U_ED1, `PERFORM * FROM public.soft_delete_item_comment('${cid}');`), 'soft_delete_multi');
+      const afterRedaction = await mustSql(`SELECT read, read_at, message FROM public.notifications WHERE id = '${revNotifs[0].id}'`);
+      assert(
+        afterRedaction[0].read === true && afterRedaction[0].read_at !== null && afterRedaction[0].message.endsWith('[Comment deleted]'),
+        'Redaction preserves read/read_at state'
+      );
+    });
+
+    // 8. G6.2.5: Client cannot forge activity_events or notifications, alter comment_id, or leak lead activity to reviewers
+    await check('8. Clients cannot forge activity/notifications, alter notification.comment_id, or leak lead comments to reviewers', async () => {
+      assert(!(await execSql(asUser('authenticated', U_ED1, `
+        INSERT INTO public.activity_events (event_type, entity_type, entity_id, summary)
+        VALUES ('comment_added', 'item', '${ITEM_COLON}', 'Forged event');
+      `))).ok, 'Authenticated client cannot forge activity_events');
+
+      assert(!(await execSql(asUser('authenticated', U_ED1, `
+        INSERT INTO public.notifications (user_id, title, message, event_type, entity_type, entity_id)
+        VALUES ('${U_REV}', 'Forged', 'Forged notification', 'mention', 'item', '${ITEM_COLON}');
+      `))).ok, 'Authenticated client cannot forge notifications');
+
+      assert(!(await execSql(asUser('authenticated', U_REV, `
+        UPDATE public.notifications SET comment_id = NULL WHERE user_id = '${U_REV}';
+      `))).ok, 'Authenticated client cannot alter notifications.comment_id');
+
+      // Reviewer cannot see lead comment activity_events
+      await mustSql(asUser('authenticated', U_REV, `
+        DO $inner$
+        DECLARE v_cnt INT;
+        BEGIN
+          SELECT COUNT(*) INTO v_cnt FROM public.activity_events WHERE entity_type = 'lead';
+          IF v_cnt > 0 THEN
+            RAISE EXCEPTION 'Reviewer saw % lead activity events!', v_cnt;
+          END IF;
+        END $inner$;
+      `), 'reviewer_no_lead_activity');
     });
 
     console.log(`\n================================================================`);
