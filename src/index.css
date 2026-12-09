@@ -1507,6 +1507,63 @@ td .input:focus {
   font-size: 0.74rem;
   margin: 0;
 }
+.mention-textarea-wrap {
+  position: relative;
+  width: 100%;
+}
+.mention-popover {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 4px);
+  max-height: 180px;
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+}
+.mention-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.5rem 0.65rem;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--line);
+  color: var(--white);
+  font-size: 0.8rem;
+  text-align: left;
+  cursor: pointer;
+}
+.mention-option:last-child {
+  border-bottom: none;
+}
+.mention-option:hover,
+.mention-option-active {
+  background: var(--surface-2);
+}
+.mention-option-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mention-option-role {
+  font: 700 0.62rem "Barlow Condensed";
+  letter-spacing: 0.08em;
+  color: var(--grey);
+}
+.mention-popover-empty {
+  padding: 0.6rem 0.75rem;
+  font-size: 0.76rem;
+  color: var(--grey);
+}
 
 .assignee-role-badge {
   display: flex;

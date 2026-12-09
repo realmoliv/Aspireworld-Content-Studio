@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import type { Item, ContentType, Pillar, TeamMember, CommentItem } from '@/types';
 import { Button, Field, Input, Textarea, Select, Pill, Avatar } from '@/components/ui';
 import { AssetUploadManager } from '@/components/AssetUploadManager';
+import { MentionTextarea } from '@/components/MentionTextarea';
 import { ReferenceEmbedPreview } from '@/components/ReferenceEmbedPreview';
 import { types, pillars, statuses, specMap, slug, getChecklistForType, getUserDesignation, getUserTitleCaseDesignation, getTeamMemberAvatar } from '@/constants';
 import {
@@ -19,11 +20,14 @@ import {
   canSoftDeleteComment,
   formatCommentDisplayBody,
   formatCommentTimestamp,
+  hydrateSelectedMentionsForEdit,
   isCommentDeleted,
   isCommentEdited,
+  resolveCommentMentionsForSubmission,
   resolveMentionDisplayNames,
   validateCommentBody,
   type MentionCandidate,
+  type SelectedMention,
   type ServiceResult,
 } from '@/lib/comments';
 
@@ -67,8 +71,15 @@ interface DetailDrawerProps {
   canDelete?: boolean;
   onUploadAsset?: (file: File, version: string) => Promise<any>;
   onDeleteAsset?: (assetId: string, storagePath?: string | null) => Promise<void>;
-  onAddComment?: (text: string) => Promise<ServiceResult<CommentItem>> | void;
-  onEditComment?: (commentId: string, text: string) => Promise<ServiceResult<CommentItem>>;
+  onAddComment?: (
+    text: string,
+    selectedMentions?: SelectedMention[]
+  ) => Promise<ServiceResult<CommentItem>> | void;
+  onEditComment?: (
+    commentId: string,
+    text: string,
+    selectedMentions?: SelectedMention[]
+  ) => Promise<ServiceResult<CommentItem>>;
   onDeleteComment?: (commentId: string) => Promise<ServiceResult<CommentItem>>;
   onRefreshComments?: () => Promise<ServiceResult<CommentItem[]>>;
   mentionCandidates?: MentionCandidate[];
@@ -131,12 +142,14 @@ export function DetailDrawer({
   const effectiveCanDelete = canDelete ?? isAdmin;
   const [tab, setTab] = useState<'brief' | 'copy' | 'shots' | 'assets' | 'review' | 'delays'>('brief');
   const [comment, setComment] = useState('');
+  const [createSelectedMentions, setCreateSelectedMentions] = useState<SelectedMention[]>([]);
   const [commentSubmitting, setCommentSubmitting] = useState(false);
   const [commentError, setCommentError] = useState<string | null>(null);
   const [commentsLoading, setCommentsLoading] = useState(false);
   const [commentsLoadError, setCommentsLoadError] = useState<string | null>(null);
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
   const [editingBody, setEditingBody] = useState('');
+  const [editSelectedMentions, setEditSelectedMentions] = useState<SelectedMention[]>([]);
   const [editSubmitting, setEditSubmitting] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [confirmDeleteCommentId, setConfirmDeleteCommentId] = useState<string | null>(null);
@@ -165,12 +178,14 @@ export function DetailDrawer({
     setExcuseReasonInput('');
     setExcuseError(null);
     setComment('');
+    setCreateSelectedMentions([]);
     setCommentSubmitting(false);
     setCommentError(null);
     setCommentsLoading(false);
     setCommentsLoadError(null);
     setEditingCommentId(null);
     setEditingBody('');
+    setEditSelectedMentions([]);
     setEditSubmitting(false);
     setEditError(null);
     setConfirmDeleteCommentId(null);
@@ -243,13 +258,24 @@ export function DetailDrawer({
       return;
     }
 
+    const mentionCheck = resolveCommentMentionsForSubmission({
+      body: bodyCheck.trimmed,
+      selectedMentions: createSelectedMentions,
+      activeCandidates: mentionCandidates,
+      candidatesError: mentionCandidatesError,
+    });
+    if (!mentionCheck.ok) {
+      setCommentError(mentionCheck.error);
+      return;
+    }
+
     commentSubmitLockRef.current = true;
     setCommentSubmitting(true);
     setCommentError(null);
 
     try {
       if (onAddComment) {
-        const res = await onAddComment(bodyCheck.trimmed);
+        const res = await onAddComment(bodyCheck.trimmed, createSelectedMentions);
         if (res && !res.ok) {
           setCommentError(res.error);
           return;
@@ -263,6 +289,7 @@ export function DetailDrawer({
         });
       }
       setComment('');
+      setCreateSelectedMentions([]);
     } catch (err: any) {
       setCommentError(err?.message || 'Unable to post comment.');
     } finally {
@@ -279,16 +306,28 @@ export function DetailDrawer({
       return;
     }
 
+    const mentionCheck = resolveCommentMentionsForSubmission({
+      body: bodyCheck.trimmed,
+      selectedMentions: editSelectedMentions,
+      activeCandidates: mentionCandidates,
+      candidatesError: mentionCandidatesError,
+    });
+    if (!mentionCheck.ok) {
+      setEditError(mentionCheck.error);
+      return;
+    }
+
     setEditSubmitting(true);
     setEditError(null);
     try {
-      const res = await onEditComment(commentId, bodyCheck.trimmed);
+      const res = await onEditComment(commentId, bodyCheck.trimmed, editSelectedMentions);
       if (!res.ok) {
         setEditError(res.error);
         return;
       }
       setEditingCommentId(null);
       setEditingBody('');
+      setEditSelectedMentions([]);
     } catch (err: any) {
       setEditError(err?.message || 'Unable to update comment.');
     } finally {
@@ -913,14 +952,18 @@ export function DetailDrawer({
 
                           {isEditing && c.id ? (
                             <div className="comment-edit-box">
-                              <Textarea
-                                aria-label="Edit comment"
+                              <MentionTextarea
+                                ariaLabel="Edit comment"
                                 rows={3}
                                 maxLength={COMMENT_MAX_LENGTH}
                                 value={editingBody}
                                 disabled={editSubmitting}
-                                onChange={(e) => {
-                                  setEditingBody(e.target.value);
+                                candidates={mentionCandidates}
+                                candidatesError={mentionCandidatesError}
+                                selectedMentions={editSelectedMentions}
+                                onSelectedMentionsChange={setEditSelectedMentions}
+                                onChange={(nextVal) => {
+                                  setEditingBody(nextVal);
                                   if (editError) setEditError(null);
                                 }}
                               />
@@ -947,6 +990,7 @@ export function DetailDrawer({
                                   onClick={() => {
                                     setEditingCommentId(null);
                                     setEditingBody('');
+                                    setEditSelectedMentions([]);
                                     setEditError(null);
                                   }}
                                 >
@@ -979,6 +1023,13 @@ export function DetailDrawer({
                                   onClick={() => {
                                     setEditingCommentId(c.id!);
                                     setEditingBody(c.text);
+                                    setEditSelectedMentions(
+                                      hydrateSelectedMentionsForEdit(
+                                        c.mentions,
+                                        mentionCandidates,
+                                        teamMembers
+                                      )
+                                    );
                                     setEditError(null);
                                     setConfirmDeleteCommentId(null);
                                     setDeleteError(null);
@@ -1037,13 +1088,19 @@ export function DetailDrawer({
                 {canComment && (
                   <div className="comment-composer">
                     <Field label="ADD COMMENT">
-                      <Textarea
+                      <MentionTextarea
+                        ariaLabel="Add comment"
                         rows={3}
                         maxLength={COMMENT_MAX_LENGTH}
                         value={comment}
                         disabled={commentSubmitting}
-                        onChange={(e) => {
-                          setComment(e.target.value);
+                        placeholder="Write a comment... Type @ to mention a team member"
+                        candidates={mentionCandidates}
+                        candidatesError={mentionCandidatesError}
+                        selectedMentions={createSelectedMentions}
+                        onSelectedMentionsChange={setCreateSelectedMentions}
+                        onChange={(nextVal) => {
+                          setComment(nextVal);
                           if (commentError) setCommentError(null);
                         }}
                       />
@@ -1055,7 +1112,7 @@ export function DetailDrawer({
                     </div>
                     {mentionCandidatesError && (
                       <p className="comment-warning-text" role="status">
-                        Mention directory unavailable — typed @mentions may not resolve.
+                        Mention directory unavailable — you can still post plain comments without @mentions.
                       </p>
                     )}
                     {commentError && (

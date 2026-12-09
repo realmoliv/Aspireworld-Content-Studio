@@ -19,6 +19,11 @@ export interface MentionCandidate {
   isActive: true;
 }
 
+export interface SelectedMention {
+  id: string;
+  fullName: string;
+}
+
 export type CommentTarget =
   | { itemId: string; leadId?: never }
   | { leadId: string; itemId?: never };
@@ -195,6 +200,219 @@ export function filterActiveMentionCandidates(
 export function detectMentionQuery(textBeforeCursor: string): string | null {
   const match = MENTION_AUTOCOMPLETE_REGEX.exec(textBeforeCursor);
   return match ? match[1] : null;
+}
+
+export function filterMentionCandidatesByQuery(
+  candidates: MentionCandidate[],
+  query: string
+): MentionCandidate[] {
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) return candidates;
+  return candidates.filter((c) => c.fullName.toLowerCase().includes(normalized));
+}
+
+export function insertMentionIntoText(
+  text: string,
+  cursorPos: number,
+  candidate: Pick<MentionCandidate, 'fullName'>
+): { nextText: string; nextCursorPos: number } {
+  const clamped = Math.max(0, Math.min(cursorPos, text.length));
+  const before = text.slice(0, clamped);
+  const after = text.slice(clamped);
+  const match = MENTION_AUTOCOMPLETE_REGEX.exec(before);
+  if (!match) {
+    return { nextText: text, nextCursorPos: clamped };
+  }
+  const atOffset = before.length - match[1].length - 1;
+  const prefix = text.slice(0, atOffset);
+  const inserted = `@${candidate.fullName} `;
+  const nextText = `${prefix}${inserted}${after}`;
+  return {
+    nextText,
+    nextCursorPos: prefix.length + inserted.length,
+  };
+}
+
+function hasExactMentionToken(body: string, fullName: string): boolean {
+  const target = fullName.trim().toLowerCase();
+  if (!target) return false;
+  const triggerRegex = /(?:^|\s)@/g;
+  let match: RegExpExecArray | null;
+  while ((match = triggerRegex.exec(body)) !== null) {
+    const atIndex = match.index + (match[0].length - 1);
+    const rest = body.slice(atIndex + 1);
+    if (rest.toLowerCase().startsWith(target)) {
+      const charAfter = rest.slice(target.length, target.length + 1);
+      if (MENTION_BOUNDARY_AFTER.test(charAfter)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function reconcileSelectedMentions(
+  body: string,
+  selectedMentions: SelectedMention[]
+): SelectedMention[] {
+  const seen = new Set<string>();
+  const kept: SelectedMention[] = [];
+  for (const m of selectedMentions) {
+    if (!isValidUuid(m.id) || seen.has(m.id)) continue;
+    if (hasExactMentionToken(body, m.fullName)) {
+      seen.add(m.id);
+      kept.push({ id: m.id.trim(), fullName: m.fullName.trim() });
+    }
+  }
+  return kept;
+}
+
+export function hydrateSelectedMentionsForEdit(
+  mentions: CommentMention[] | undefined,
+  activeCandidates: MentionCandidate[],
+  fallbackMembers: Array<{ id: string; full_name: string }> = []
+): SelectedMention[] {
+  if (!mentions?.length) return [];
+  const nameById = new Map<string, string>();
+  for (const m of fallbackMembers) {
+    if (isValidUuid(m.id) && m.full_name) nameById.set(m.id, m.full_name);
+  }
+  for (const c of activeCandidates) {
+    nameById.set(c.id, c.fullName);
+  }
+  const seen = new Set<string>();
+  const hydrated: SelectedMention[] = [];
+  for (const m of mentions) {
+    if (!isValidUuid(m.mentionedId) || seen.has(m.mentionedId)) continue;
+    const fullName = m.fullName || nameById.get(m.mentionedId);
+    if (fullName) {
+      seen.add(m.mentionedId);
+      hydrated.push({ id: m.mentionedId, fullName });
+    }
+  }
+  return hydrated;
+}
+
+export function resolveCommentMentionsForSubmission(input: {
+  body: string;
+  selectedMentions: SelectedMention[];
+  activeCandidates: MentionCandidate[];
+  candidatesError?: string | null;
+}):
+  | { ok: true; mentionedIds: string[] }
+  | { ok: false; error: string; unresolvedNames: string[]; ambiguousNames: string[] } {
+  const reconciled = reconcileSelectedMentions(input.body, input.selectedMentions);
+  const candidateById = new Map(input.activeCandidates.map((c) => [c.id, c]));
+  const selectedByNormName = new Map<string, SelectedMention>();
+
+  for (const sel of reconciled) {
+    // When candidate directory loaded without error, verify selected ID is active/eligible.
+    if (!input.candidatesError && input.activeCandidates.length > 0 && !candidateById.has(sel.id)) {
+      continue;
+    }
+    selectedByNormName.set(sel.fullName.toLowerCase(), sel);
+  }
+
+  const selectedNamesLongestFirst = Array.from(selectedByNormName.keys()).sort(
+    (a, b) => b.length - a.length
+  );
+
+  const byNormCandidateName = new Map<string, MentionCandidate[]>();
+  for (const c of input.activeCandidates) {
+    const key = c.fullName.trim().toLowerCase();
+    const list = byNormCandidateName.get(key) ?? [];
+    list.push(c);
+    byNormCandidateName.set(key, list);
+  }
+  const candidateNamesLongestFirst = Array.from(byNormCandidateName.keys()).sort(
+    (a, b) => b.length - a.length
+  );
+
+  const finalIds = new Set<string>();
+  const unresolvedNames: string[] = [];
+  const ambiguousNames: string[] = [];
+
+  const triggerRegex = /(?:^|\s)@/g;
+  let match: RegExpExecArray | null;
+  while ((match = triggerRegex.exec(input.body)) !== null) {
+    const atIndex = match.index + (match[0].length - 1);
+    const rest = input.body.slice(atIndex + 1);
+    if (!rest || /^\s/.test(rest)) continue;
+    const restLower = rest.toLowerCase();
+
+    // 1. Check explicitly selected canonical mentions first.
+    let matchedSelected: SelectedMention | null = null;
+    for (const normName of selectedNamesLongestFirst) {
+      if (!restLower.startsWith(normName)) continue;
+      const charAfter = rest.slice(normName.length, normName.length + 1);
+      if (MENTION_BOUNDARY_AFTER.test(charAfter)) {
+        matchedSelected = selectedByNormName.get(normName) ?? null;
+        break;
+      }
+    }
+    if (matchedSelected) {
+      finalIds.add(matchedSelected.id);
+      continue;
+    }
+
+    // 2. Any remaining @token was typed manually without canonical selection.
+    if (input.candidatesError) {
+      const tokenMatch = /^([^\s@]+)/.exec(rest);
+      const token = tokenMatch ? tokenMatch[1].replace(/[.,!?;:)\]]+$/, '') : '';
+      if (token && !unresolvedNames.includes(token)) unresolvedNames.push(token);
+      continue;
+    }
+
+    let matchedCandidateName: string | null = null;
+    for (const normName of candidateNamesLongestFirst) {
+      if (!restLower.startsWith(normName)) continue;
+      const charAfter = rest.slice(normName.length, normName.length + 1);
+      if (MENTION_BOUNDARY_AFTER.test(charAfter)) {
+        matchedCandidateName = normName;
+        break;
+      }
+    }
+
+    if (matchedCandidateName && (byNormCandidateName.get(matchedCandidateName)?.length ?? 0) > 1) {
+      const display = rest.slice(0, matchedCandidateName.length);
+      if (!ambiguousNames.includes(display)) ambiguousNames.push(display);
+      continue;
+    }
+
+    const tokenMatch = /^([^\s@]+)/.exec(rest);
+    if (tokenMatch) {
+      const token = tokenMatch[1].replace(/[.,!?;:)\]]+$/, '');
+      if (token && !unresolvedNames.includes(token)) unresolvedNames.push(token);
+    }
+  }
+
+  if (input.candidatesError && unresolvedNames.length > 0) {
+    return {
+      ok: false,
+      error:
+        'Mention directory is unavailable, so @mentions cannot be linked right now. Remove the @mention to post a plain comment.',
+      unresolvedNames,
+      ambiguousNames,
+    };
+  }
+  if (ambiguousNames.length > 0) {
+    return {
+      ok: false,
+      error: `Ambiguous @mention (${ambiguousNames.join(', ')}). Please select the exact member from autocomplete.`,
+      unresolvedNames,
+      ambiguousNames,
+    };
+  }
+  if (unresolvedNames.length > 0) {
+    return {
+      ok: false,
+      error: `Unresolved @mention (${unresolvedNames.join(', ')}). Please select an active member from autocomplete or remove the @.`,
+      unresolvedNames,
+      ambiguousNames,
+    };
+  }
+
+  return { ok: true, mentionedIds: Array.from(finalIds) };
 }
 
 export function extractMentionedProfileIds(
@@ -422,7 +640,9 @@ export async function createComment(
     itemId: string;
     body: string;
     mentionedIds?: string[];
+    selectedMentions?: SelectedMention[];
     activeCandidates?: MentionCandidate[];
+    candidatesError?: string | null;
   }
 ): Promise<ServiceResult<CommentItem>> {
   if (!isValidUuid(input.itemId)) {
@@ -433,11 +653,25 @@ export async function createComment(
     return { ok: false, error: bodyCheck.error };
   }
 
-  const mentionedIds = resolveCanonicalMentionIds(
-    bodyCheck.trimmed,
-    input.mentionedIds,
-    input.activeCandidates
-  );
+  let mentionedIds: string[];
+  if (input.selectedMentions !== undefined || input.candidatesError) {
+    const resolved = resolveCommentMentionsForSubmission({
+      body: bodyCheck.trimmed,
+      selectedMentions: input.selectedMentions ?? [],
+      activeCandidates: input.activeCandidates ?? [],
+      candidatesError: input.candidatesError,
+    });
+    if (!resolved.ok) {
+      return { ok: false, error: resolved.error };
+    }
+    mentionedIds = resolved.mentionedIds;
+  } else {
+    mentionedIds = resolveCanonicalMentionIds(
+      bodyCheck.trimmed,
+      input.mentionedIds,
+      input.activeCandidates
+    );
+  }
 
   try {
     const { data, error } = await client.rpc('create_item_comment_with_mentions', {
@@ -480,7 +714,9 @@ export async function editComment(
     body: string;
     deletedAt?: string | null;
     mentionedIds?: string[];
+    selectedMentions?: SelectedMention[];
     activeCandidates?: MentionCandidate[];
+    candidatesError?: string | null;
   }
 ): Promise<ServiceResult<CommentItem>> {
   if (input.deletedAt) {
@@ -494,11 +730,25 @@ export async function editComment(
     return { ok: false, error: bodyCheck.error };
   }
 
-  const mentionedIds = resolveCanonicalMentionIds(
-    bodyCheck.trimmed,
-    input.mentionedIds,
-    input.activeCandidates
-  );
+  let mentionedIds: string[];
+  if (input.selectedMentions !== undefined || input.candidatesError) {
+    const resolved = resolveCommentMentionsForSubmission({
+      body: bodyCheck.trimmed,
+      selectedMentions: input.selectedMentions ?? [],
+      activeCandidates: input.activeCandidates ?? [],
+      candidatesError: input.candidatesError,
+    });
+    if (!resolved.ok) {
+      return { ok: false, error: resolved.error };
+    }
+    mentionedIds = resolved.mentionedIds;
+  } else {
+    mentionedIds = resolveCanonicalMentionIds(
+      bodyCheck.trimmed,
+      input.mentionedIds,
+      input.activeCandidates
+    );
+  }
 
   try {
     const { data, error } = await client.rpc('update_item_comment_with_mentions', {

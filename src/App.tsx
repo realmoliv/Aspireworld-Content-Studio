@@ -996,11 +996,11 @@ function ContentStudioApp() {
           onRefreshComments={
             isConnected ? () => studio.loadItemComments(selected.id) : undefined
           }
-          onAddComment={async (text) => {
+          onAddComment={async (text, selectedMentions) => {
             if (!canComment) return { ok: false, error: 'Not authorized to comment.' };
             const author = profile?.full_name || (user?.email ? user.email.split('@')[0] : 'Team Member');
             if (isConnected) {
-              const res = await studio.addComment(selected.id, text, author);
+              const res = await studio.addComment(selected.id, text, author, undefined, selectedMentions);
               if (!res.ok) setToast(res.error);
               return res;
             }
@@ -1013,7 +1013,10 @@ function ContentStudioApp() {
               time: 'Now',
               createdAt: new Date().toISOString(),
               deletedAt: null,
-              mentions: [],
+              mentions: (selectedMentions || []).map((m) => ({
+                mentionedId: m.id,
+                fullName: m.fullName,
+              })),
             };
             updateItem(selected.id, {
               comments: [...selected.comments, demoComment],
@@ -1022,17 +1025,31 @@ function ContentStudioApp() {
           }}
           onEditComment={
             isConnected
-              ? async (commentId, text) => {
-                  const res = await studio.editComment(selected.id, commentId, text);
+              ? async (commentId, text, selectedMentions) => {
+                  const res = await studio.editComment(
+                    selected.id,
+                    commentId,
+                    text,
+                    undefined,
+                    selectedMentions
+                  );
                   if (!res.ok) setToast(res.error);
                   return res;
                 }
-              : async (commentId, text) => {
+              : async (commentId, text, selectedMentions) => {
                   let updated: any = null;
                   updateItem(selected.id, {
                     comments: selected.comments.map((c) => {
                       if (c.id === commentId) {
-                        updated = { ...c, text, updatedAt: new Date().toISOString() };
+                        updated = {
+                          ...c,
+                          text,
+                          updatedAt: new Date().toISOString(),
+                          mentions: (selectedMentions || []).map((m) => ({
+                            mentionedId: m.id,
+                            fullName: m.fullName,
+                          })),
+                        };
                         return updated;
                       }
                       return c;

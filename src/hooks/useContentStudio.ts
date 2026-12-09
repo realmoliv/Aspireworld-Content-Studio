@@ -14,6 +14,7 @@ import {
   softDeleteComment,
   validateCommentBody,
   type MentionCandidate,
+  type SelectedMention,
   type ServiceResult,
 } from '@/lib/comments';
 
@@ -855,7 +856,8 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     itemId: string,
     text: string,
     authorName = 'Team member',
-    mentionedIds?: string[]
+    mentionedIds?: string[],
+    selectedMentions?: SelectedMention[]
   ): Promise<ServiceResult<CommentItem>> => {
     if (!enabled || !canComment) {
       return { ok: false, error: 'Not authorized to comment.' };
@@ -876,7 +878,10 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         time: 'Just now',
         createdAt: new Date().toISOString(),
         deletedAt: null,
-        mentions: [],
+        mentions: (selectedMentions || []).map((m) => ({
+          mentionedId: m.id,
+          fullName: m.fullName,
+        })),
       };
       setItems((curr) =>
         curr.map((i) => (i.id === itemId ? { ...i, comments: [...i.comments, demoComment] } : i))
@@ -888,7 +893,9 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
       itemId,
       body: bodyCheck.trimmed,
       mentionedIds,
+      selectedMentions,
       activeCandidates: mentionCandidates,
+      candidatesError: mentionCandidatesError,
     });
     if (!res.ok) {
       return res;
@@ -904,7 +911,8 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     itemId: string,
     commentId: string,
     text: string,
-    mentionedIds?: string[]
+    mentionedIds?: string[],
+    selectedMentions?: SelectedMention[]
   ): Promise<ServiceResult<CommentItem>> => {
     if (!enabled || !canComment) {
       return { ok: false, error: 'Not authorized to edit comments.' };
@@ -925,6 +933,10 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         id: commentId,
         text: bodyCheck.trimmed,
         updatedAt: new Date().toISOString(),
+        mentions: (selectedMentions || []).map((m) => ({
+          mentionedId: m.id,
+          fullName: m.fullName,
+        })),
       };
       setItems((curr) =>
         curr.map((i) =>
@@ -941,7 +953,9 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
       body: text,
       deletedAt: existing?.deletedAt ?? null,
       mentionedIds,
+      selectedMentions,
       activeCandidates: mentionCandidates,
+      candidatesError: mentionCandidatesError,
     });
     if (!res.ok) return res;
 

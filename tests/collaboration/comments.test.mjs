@@ -14,11 +14,16 @@ import {
   fetchActiveMentionCandidates,
   fetchComments,
   filterActiveMentionCandidates,
+  filterMentionCandidatesByQuery,
   formatCommentDisplayBody,
   formatCommentTimestamp,
+  hydrateSelectedMentionsForEdit,
+  insertMentionIntoText,
   isCommentDeleted,
   isCommentEdited,
   isValidUuid,
+  reconcileSelectedMentions,
+  resolveCommentMentionsForSubmission,
   resolveMentionDisplayNames,
   softDeleteComment,
   validateCommentBody,
@@ -351,4 +356,144 @@ test('[Static UI Contract] DetailDrawer enforces lifecycle permissions, confirma
   assert.match(drawerSrc, /mentionCandidatesError/);
   assert.doesNotMatch(drawerSrc, /dangerouslySetInnerHTML/);
   assert.doesNotMatch(drawerSrc, /lead_id/);
+});
+
+test('[Pure Unit] autocomplete filtering, insertion, and selected mention reconciliation', () => {
+  const candidates = filterActiveMentionCandidates(
+    [
+      { id: UUID_1, full_name: 'Avani Sharma', role: 'editor', is_active: true },
+      { id: UUID_2, full_name: 'Riya Patel', role: 'reviewer', is_active: true },
+    ],
+    'item'
+  );
+
+  // Case-insensitive & multi-word matching + empty result
+  assert.deepEqual(filterMentionCandidatesByQuery(candidates, 'sha').map((c) => c.id), [UUID_1]);
+  assert.deepEqual(filterMentionCandidatesByQuery(candidates, 'avani s').map((c) => c.id), [UUID_1]);
+  assert.deepEqual(filterMentionCandidatesByQuery(candidates, 'zzz'), []);
+
+  // Insertion preserves surrounding punctuation/text & advances cursor
+  const inserted = insertMentionIntoText('Hi @ava, check this', 7, candidates[0]);
+  assert.equal(inserted.nextText, 'Hi @Avani Sharma , check this');
+  assert.equal(inserted.nextCursorPos, 'Hi @Avani Sharma '.length);
+
+  // Reconciliation preserves UUID on unrelated edits, deduplicates, and removes deleted mentions
+  const selected = [
+    { id: UUID_1, fullName: 'Avani Sharma' },
+    { id: UUID_1, fullName: 'Avani Sharma' },
+    { id: UUID_2, fullName: 'Riya Patel' },
+  ];
+  assert.deepEqual(
+    reconcileSelectedMentions('Hi @Avani Sharma and @Riya Patel — updated!', selected).map((m) => m.id),
+    [UUID_1, UUID_2]
+  );
+  assert.deepEqual(
+    reconcileSelectedMentions('Hi @Avani Sharma — removed peer', selected).map((m) => m.id),
+    [UUID_1]
+  );
+
+  // Hydrating existing mentions for edit mode preserves canonical IDs
+  const hydrated = hydrateSelectedMentionsForEdit(
+    [{ mentionedId: UUID_2 }],
+    candidates,
+    []
+  );
+  assert.deepEqual(hydrated, [{ id: UUID_2, fullName: 'Riya Patel' }]);
+});
+
+test('[Pure Unit] resolveCommentMentionsForSubmission handles canonical selection, unresolved, ambiguous, and candidate-fetch errors', () => {
+  const candidates = filterActiveMentionCandidates(
+    [
+      { id: UUID_1, full_name: 'Avani Sharma', role: 'editor', is_active: true },
+      { id: UUID_3, full_name: 'Alex', role: 'editor', is_active: true },
+      { id: UUID_4, full_name: 'Alex', role: 'admin', is_active: true },
+    ],
+    'item'
+  );
+
+  // Manually typed unresolved name without canonical selection is rejected
+  const unresolved = resolveCommentMentionsForSubmission({
+    body: 'Hi @UnknownPerson please check',
+    selectedMentions: [],
+    activeCandidates: candidates,
+  });
+  assert.equal(unresolved.ok, false);
+  if (!unresolved.ok) assert.deepEqual(unresolved.unresolvedNames, ['UnknownPerson']);
+
+  // Ambiguous name typed manually requires explicit selection
+  const ambiguous = resolveCommentMentionsForSubmission({
+    body: 'Hi @Alex please check',
+    selectedMentions: [],
+    activeCandidates: candidates,
+  });
+  assert.equal(ambiguous.ok, false);
+  if (!ambiguous.ok) assert.deepEqual(ambiguous.ambiguousNames, ['Alex']);
+
+  // Ambiguous name explicitly selected from autocomplete resolves to the chosen UUID
+  const explicitAmbiguous = resolveCommentMentionsForSubmission({
+    body: 'Hi @Alex and @Alex please check',
+    selectedMentions: [{ id: UUID_4, fullName: 'Alex' }],
+    activeCandidates: candidates,
+  });
+  assert.deepEqual(explicitAmbiguous, { ok: true, mentionedIds: [UUID_4] });
+
+  // Candidate-fetch error: plain comment (and email) allowed; @mention rejected
+  const plainWhenErr = resolveCommentMentionsForSubmission({
+    body: 'Plain comment, contact a@b.com',
+    selectedMentions: [],
+    activeCandidates: [],
+    candidatesError: 'Network error',
+  });
+  assert.deepEqual(plainWhenErr, { ok: true, mentionedIds: [] });
+
+  const mentionWhenErr = resolveCommentMentionsForSubmission({
+    body: 'Hey @Avani please check',
+    selectedMentions: [],
+    activeCandidates: [],
+    candidatesError: 'Network error',
+  });
+  assert.equal(mentionWhenErr.ok, false);
+});
+
+test('[Mocked Service Contract] createComment and editComment reject unresolved mentions before RPC and pass canonical IDs', async () => {
+  let rpcCount = 0;
+  const mockClient = {
+    rpc: async () => {
+      rpcCount += 1;
+      return { data: null, error: null };
+    },
+  };
+
+  const blocked = await createComment(mockClient, {
+    itemId: ITEM_UUID,
+    body: 'Hi @GhostUser',
+    selectedMentions: [],
+    activeCandidates: [],
+  });
+  assert.equal(blocked.ok, false);
+  assert.equal(rpcCount, 0);
+
+  const blockedEdit = await editComment(mockClient, {
+    commentId: COMMENT_UUID,
+    body: 'Hi @Avani',
+    selectedMentions: [],
+    activeCandidates: [],
+    candidatesError: 'Failed to load',
+  });
+  assert.equal(blockedEdit.ok, false);
+  assert.equal(rpcCount, 0);
+});
+
+test('[Static UI Contract] MentionTextarea implements accessible keyboard navigation and dismissal', () => {
+  const src = fs.readFileSync(new URL('../../src/components/MentionTextarea.tsx', import.meta.url), 'utf8');
+  assert.match(src, /role="listbox"/);
+  assert.match(src, /role="option"/);
+  assert.match(src, /e\.key === 'Escape'/);
+  assert.match(src, /e\.key === 'ArrowDown'/);
+  assert.match(src, /e\.key === 'ArrowUp'/);
+  assert.match(src, /e\.key === 'Enter'/);
+  assert.match(src, /e\.preventDefault\(\)/);
+  assert.match(src, /e\.stopPropagation\(\)/);
+  assert.match(src, /reconcileSelectedMentions\(/);
+  assert.match(src, /candidatesError/);
 });
