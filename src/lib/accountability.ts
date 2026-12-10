@@ -46,6 +46,7 @@ export interface NotificationRecord {
   id: string;
   user_id: string;
   change_event_id: string | null;
+  comment_id?: string | null;
   title: string;
   message: string;
   event_type: string;
