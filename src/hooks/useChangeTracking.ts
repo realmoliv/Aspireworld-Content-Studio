@@ -92,6 +92,10 @@ export function useChangeTracking(options: {
   );
 
   useEffect(() => {
+    setAcknowledgingId(null);
+  }, [enabled, userId]);
+
+  useEffect(() => {
     if (!enabled || !isSupabaseConfigured || !userId) {
       unackGuardRef.current.invalidate();
       itemGuardRef.current.invalidate();

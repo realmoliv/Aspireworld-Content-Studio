@@ -250,13 +250,15 @@ describe('useChangeTracking (mounted React 19 hook)', () => {
     act(() => {
       ackPromise = result.current.acknowledge(EV_1);
     });
+    expect(result.current.acknowledgingId).toBe(EV_1);
     await waitFor(() => expect(resolveInFlightAck).toBeTypeOf('function'));
 
     rerender({ uid: AKSHAY_ID, itemId: null });
     await waitFor(() => expect(result.current.unacknowledgedEvents).toEqual([]));
     expect(result.current.itemEvents).toEqual([]);
+    expect(result.current.acknowledgingId).toBeNull();
 
-    // Resolve AVANI's old acknowledge — must NOT pollute AKSHAY's acknowledgements
+    // Resolve AVANI's old acknowledge — must NOT pollute AKSHAY's acknowledgements, error, or loading state
     await act(async () => {
       resolveInFlightAck?.({
         data: {
@@ -270,6 +272,34 @@ describe('useChangeTracking (mounted React 19 hook)', () => {
       await ackPromise!;
     });
     expect(result.current.acknowledgements).toEqual([]);
+    expect(result.current.error).toBeNull();
+    expect(result.current.acknowledgingId).toBeNull();
+
+    // Subsequent acknowledgement initiated by AKSHAY works cleanly
+    resolveInFlightAck = null;
+    let akshayAckPromise: Promise<any>;
+    act(() => {
+      akshayAckPromise = result.current.acknowledge(EV_2);
+    });
+    expect(result.current.acknowledgingId).toBe(EV_2);
+    await waitFor(() => expect(resolveInFlightAck).toBeTypeOf('function'));
+
+    await act(async () => {
+      resolveInFlightAck?.({
+        data: {
+          id: 'ack-akshay',
+          change_event_id: EV_2,
+          user_id: AKSHAY_ID,
+          acknowledged_at: '2026-12-11T05:12:00Z',
+        },
+        error: null,
+      });
+      const akshayRes = await akshayAckPromise!;
+      expect(akshayRes.ok).toBe(true);
+    });
+    expect(result.current.acknowledgingId).toBeNull();
+    expect(result.current.error).toBeNull();
+    expect(result.current.acknowledgements.map((a) => a.id)).toEqual(['ack-akshay']);
 
     // 3. Query error surfaces in hook.error and non-23505 ack error returns { ok: false }
     failItemQuery = true;
