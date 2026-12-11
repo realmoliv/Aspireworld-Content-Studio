@@ -5,11 +5,13 @@ import path from 'node:path';
 
 import {
   createLatestRequestGuard,
+  formatPresenceContext,
   formatWorkspaceLabel,
   mapRealtimeStatusToConnectionState,
   normalizePresenceState,
   sanitizeWorkspaceForPresence,
   selectItemCollaborators,
+  summarizePresence,
 } from '../../src/lib/presence.ts';
 
 const AKSHAY_ID = '11111111-1111-1111-1111-111111111111';
@@ -203,4 +205,89 @@ test('Low-2: mapRealtimeStatusToConnectionState maps SUBSCRIBED, CHANNEL_ERROR, 
   assert.equal(mapRealtimeStatusToConnectionState('CHANNEL_ERROR'), 'reconnecting');
   assert.equal(mapRealtimeStatusToConnectionState('TIMED_OUT'), 'reconnecting');
   assert.equal(mapRealtimeStatusToConnectionState('CLOSED'), 'disconnected');
+});
+
+test('G6.4.10: summarizePresence shows single online member identity, separates away from online, and handles empty/multi-tab states', () => {
+  // 1. One online member (even self) shows their avatar and "1 LIVE"
+  const single = normalizePresenceState(
+    { [AKSHAY_ID]: [{ userId: AKSHAY_ID, status: 'online', workspace: 'calendar' }] },
+    TEAM,
+    AKSHAY_ID
+  );
+  const singleSummary = summarizePresence(single, 'connected');
+  assert.equal(singleSummary.onlineCount, 1);
+  assert.equal(singleSummary.awayCount, 0);
+  assert.equal(singleSummary.headerLabel, '1 LIVE');
+  assert.deepEqual(singleSummary.headerAvatars.map((m) => m.name), ['Akshay Kumar']);
+
+  // 2 & 3. Multiple online + away: away members are separate and NOT counted as online
+  const mixed = normalizePresenceState(
+    {
+      [AKSHAY_ID]: [{ userId: AKSHAY_ID, status: 'online', workspace: 'calendar' }],
+      [AVANI_ID]: [
+        { userId: AVANI_ID, status: 'away', workspace: 'board', updatedAt: '2026-12-11T01:00:00Z' },
+        { userId: AVANI_ID, status: 'online', workspace: 'my-work', updatedAt: '2026-12-11T01:05:00Z' },
+      ],
+      [SANCHIT_ID]: [{ userId: SANCHIT_ID, status: 'away', workspace: 'performance' }],
+    },
+    TEAM,
+    AKSHAY_ID
+  );
+  const mixedSummary = summarizePresence(mixed, 'connected');
+  // 4. Multi-tab Avani counts once as online; Sanchit counts as away only
+  assert.equal(mixedSummary.onlineCount, 2);
+  assert.equal(mixedSummary.awayCount, 1);
+  assert.equal(mixedSummary.headerLabel, '2 LIVE');
+  assert.deepEqual(mixedSummary.onlineMembers.map((m) => m.userId), [AKSHAY_ID, AVANI_ID]);
+  assert.deepEqual(mixedSummary.awayMembers.map((m) => m.userId), [SANCHIT_ID]);
+
+  // 6. Empty / away-only / disconnected states
+  const awayOnlySummary = summarizePresence(
+    normalizePresenceState(
+      { [SANCHIT_ID]: [{ userId: SANCHIT_ID, status: 'away', workspace: 'board' }] },
+      TEAM,
+      AKSHAY_ID
+    ),
+    'connected'
+  );
+  assert.equal(awayOnlySummary.onlineCount, 0);
+  assert.equal(awayOnlySummary.awayCount, 1);
+  assert.equal(awayOnlySummary.headerLabel, 'OFFLINE');
+  assert.equal(awayOnlySummary.headerAvatars.length, 0);
+
+  const emptySummary = summarizePresence([], 'connected');
+  assert.equal(emptySummary.headerLabel, 'OFFLINE');
+  assert.equal(emptySummary.onlineCount, 0);
+});
+
+test('G6.4.10: formatPresenceContext and PresenceBar contract handle valid/invalid item context and Escape/outside close', () => {
+  const withValidItem = normalizePresenceState(
+    { [AVANI_ID]: [{ userId: AVANI_ID, status: 'online', workspace: 'calendar', itemId: ITEM_ID }] },
+    TEAM,
+    AKSHAY_ID
+  )[0];
+  assert.equal(formatPresenceContext(withValidItem), 'Viewing item');
+
+  const withInvalidItem = normalizePresenceState(
+    { [AVANI_ID]: [{ userId: AVANI_ID, status: 'online', workspace: 'board', itemId: 'not-a-uuid' }] },
+    TEAM,
+    AKSHAY_ID
+  )[0];
+  assert.equal(formatPresenceContext(withInvalidItem), 'Week board');
+
+  const withInvalidWorkspace = {
+    ...withValidItem,
+    workspace: 'leads',
+    itemId: null,
+  };
+  assert.equal(formatPresenceContext(withInvalidWorkspace), null);
+
+  const barSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/PresenceBar.tsx'),
+    'utf8'
+  );
+  assert.match(barSrc, /aria-expanded=\{open\}/);
+  assert.match(barSrc, /event\.key === 'Escape'/);
+  assert.match(barSrc, /mousedown/);
+  assert.match(barSrc, /TEAM PRESENCE/);
 });

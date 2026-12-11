@@ -228,3 +228,72 @@ export function createLatestRequestGuard() {
     },
   };
 }
+
+export interface PresenceSummary {
+  onlineMembers: TeammatePresence[];
+  awayMembers: TeammatePresence[];
+  onlineCount: number;
+  awayCount: number;
+  headerAvatars: TeammatePresence[];
+  overflowCount: number;
+  headerLabel: string;
+}
+
+/**
+ * Summarize normalized Presence members into accurate online/away lists and header indicator state.
+ * Away members are never counted in `onlineCount`.
+ */
+export function summarizePresence(
+  teammates: TeammatePresence[],
+  connectionState: RealtimeConnectionState
+): PresenceSummary {
+  const onlineMembers: TeammatePresence[] = [];
+  const awayMembers: TeammatePresence[] = [];
+
+  for (const t of teammates) {
+    if (t.status === 'online') {
+      onlineMembers.push(t);
+    } else {
+      awayMembers.push(t);
+    }
+  }
+
+  const onlineCount = onlineMembers.length;
+  const awayCount = awayMembers.length;
+  const headerAvatars = onlineMembers.slice(0, 4);
+  const overflowCount = Math.max(0, onlineCount - headerAvatars.length);
+
+  let headerLabel = 'OFFLINE';
+  if (connectionState === 'connecting') {
+    headerLabel = 'CONNECTING';
+  } else if (connectionState === 'reconnecting') {
+    headerLabel = 'RECONNECTING';
+  } else if (connectionState === 'disconnected' || onlineCount === 0) {
+    headerLabel = 'OFFLINE';
+  } else {
+    headerLabel = `${onlineCount} LIVE`;
+  }
+
+  return {
+    onlineMembers,
+    awayMembers,
+    onlineCount,
+    awayCount,
+    headerAvatars,
+    overflowCount,
+    headerLabel,
+  };
+}
+
+/**
+ * Format a safe workspace or item context label from an already-normalized presence entry.
+ * Returns null if the workspace is missing or invalid; never exposes raw lead routes or bad IDs.
+ */
+export function formatPresenceContext(member: TeammatePresence): string | null {
+  if (!member || typeof member.workspace !== 'string') return null;
+  if (!ALLOWED_WORKSPACES.has(member.workspace)) return null;
+  if (typeof member.itemId === 'string' && UUID_REGEX.test(member.itemId)) {
+    return 'Viewing item';
+  }
+  return formatWorkspaceLabel(member.workspace);
+}
