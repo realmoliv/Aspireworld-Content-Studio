@@ -244,3 +244,40 @@ export function sliceBucketItems<T>(
     overflowCount: Math.max(0, list.length - visible.length),
   };
 }
+
+/**
+ * Merge newly fetched head-page activity events after a Realtime reconnect
+ * into existing paginated state without duplicating entries or resetting pagination.
+ */
+export function mergeRecoveredActivityHead(
+  existing: ActivityEventRecord[],
+  incoming: ActivityEventRecord[],
+  isReviewer: boolean,
+  filters: ActivityFeedFilters,
+  pageSize = 20
+): ActivityEventRecord[] {
+  const headRows = filterActivityEventsForViewer(
+    incoming.slice(0, pageSize),
+    isReviewer,
+    filters
+  );
+  if (headRows.length === 0) return existing;
+
+  const merged: ActivityEventRecord[] = [];
+  const seenIds = new Set<string>();
+  const seenDedupKeys = new Set<string>();
+
+  for (const row of [...existing, ...headRows]) {
+    if (!row || !row.id) continue;
+    if (seenIds.has(row.id)) continue;
+    if (row.dedup_key && seenDedupKeys.has(row.dedup_key)) continue;
+    seenIds.add(row.id);
+    if (row.dedup_key) seenDedupKeys.add(row.dedup_key);
+    merged.push(row);
+  }
+
+  return merged.sort((a, b) => {
+    const tCmp = b.created_at.localeCompare(a.created_at);
+    return tCmp !== 0 ? tCmp : b.id.localeCompare(a.id);
+  });
+}

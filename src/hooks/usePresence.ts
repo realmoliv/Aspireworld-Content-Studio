@@ -102,6 +102,7 @@ export function usePresence(options: {
     channelRef.current = channel;
 
     const syncFromChannel = () => {
+      if (channelRef.current !== channel) return;
       const state = channel.presenceState() as Record<string, unknown[]>;
       setTeammates(normalizePresenceState(state, teamMembersRef.current, userId));
     };
@@ -111,6 +112,7 @@ export function usePresence(options: {
       .on('presence', { event: 'join' }, syncFromChannel)
       .on('presence', { event: 'leave' }, syncFromChannel)
       .subscribe(async (status) => {
+        if (channelRef.current !== channel) return;
         if (status === 'SUBSCRIBED') {
           subscribedRef.current = true;
           setConnectionState(mapRealtimeStatusToConnectionState(status));

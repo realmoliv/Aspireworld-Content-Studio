@@ -297,3 +297,83 @@ export function formatPresenceContext(member: TeammatePresence): string | null {
   }
   return formatWorkspaceLabel(member.workspace);
 }
+
+/**
+ * Tracks Realtime channel disconnect/reconnect transitions so recovery runs
+ * once when returning to SUBSCRIBED after CHANNEL_ERROR, TIMED_OUT, or CLOSED,
+ * never on initial SUBSCRIBED and never after dispose().
+ */
+export function createRealtimeReconnectHandler(onRecover: () => void) {
+  let sawDisconnect = false;
+  let disposed = false;
+
+  return {
+    handleStatus(status: string): boolean {
+      if (disposed) return false;
+      if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+        sawDisconnect = true;
+        return false;
+      }
+      if (status === 'SUBSCRIBED') {
+        if (!sawDisconnect) return false;
+        sawDisconnect = false;
+        onRecover();
+        return true;
+      }
+      return false;
+    },
+    dispose(): void {
+      disposed = true;
+      sawDisconnect = false;
+    },
+    hasPendingDisconnect(): boolean {
+      return sawDisconnect;
+    },
+  };
+}
+
+export type ItemActivityRoute =
+  | { action: 'ignore' }
+  | { action: 'targeted'; itemId: string }
+  | { action: 'full' };
+
+/**
+ * Route an incoming `activity_events` INSERT payload for `studio:sync`.
+ * Valid non-self item events with a UUID `entity_id` use targeted single-item fetch;
+ * invalid/missing `entity_id` falls back to full list refresh.
+ */
+export function routeItemActivityEvent(
+  ev: { entity_type?: string | null; entity_id?: string | null; actor_id?: string | null } | null | undefined,
+  currentUserId: string | null | undefined
+): ItemActivityRoute {
+  if (!ev || ev.entity_type !== 'item' || ev.actor_id === currentUserId) {
+    return { action: 'ignore' };
+  }
+  const candidate = typeof ev.entity_id === 'string' ? ev.entity_id.trim() : '';
+  if (candidate && UUID_REGEX.test(candidate)) {
+    return { action: 'targeted', itemId: candidate };
+  }
+  return { action: 'full' };
+}
+
+/**
+ * Insert or replace an item by `id` while preserving ascending `date` order.
+ */
+export function upsertSortedItem<T extends { id: string; date: string }>(
+  items: T[],
+  nextItem: T
+): T[] {
+  const exists = items.some((i) => i.id === nextItem.id);
+  const next = exists
+    ? items.map((i) => (i.id === nextItem.id ? nextItem : i))
+    : [...items, nextItem];
+  return next.slice().sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+}
+
+/**
+ * Remove an item by `id` (used when targeted fetch returns 0 rows: deleted or RLS-hidden).
+ */
+export function removeItemById<T extends { id: string }>(items: T[], itemId: string): T[] {
+  if (!items.some((i) => i.id === itemId)) return items;
+  return items.filter((i) => i.id !== itemId);
+}

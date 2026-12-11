@@ -5,13 +5,17 @@ import path from 'node:path';
 
 import {
   createLatestRequestGuard,
+  createRealtimeReconnectHandler,
   formatPresenceContext,
   formatWorkspaceLabel,
   mapRealtimeStatusToConnectionState,
   normalizePresenceState,
+  removeItemById,
+  routeItemActivityEvent,
   sanitizeWorkspaceForPresence,
   selectItemCollaborators,
   summarizePresence,
+  upsertSortedItem,
 } from '../../src/lib/presence.ts';
 
 const AKSHAY_ID = '11111111-1111-1111-1111-111111111111';
@@ -129,7 +133,7 @@ test('usePresence and useContentStudio implement untrack/removeChannel cleanup a
     'utf8'
   );
   assert.match(studioSrc, /studio:sync:\$\{userId\}/);
-  assert.match(studioSrc, /ev\.actor_id !== userId/);
+  assert.match(studioSrc, /routeItemActivityEvent\(ev, userId\)/);
   assert.match(studioSrc, /removeChannel\(channel\)/);
 });
 
@@ -290,4 +294,78 @@ test('G6.4.10: formatPresenceContext and PresenceBar contract handle valid/inval
   assert.match(barSrc, /event\.key === 'Escape'/);
   assert.match(barSrc, /mousedown/);
   assert.match(barSrc, /TEAM PRESENCE/);
+});
+
+test('G6.5.2: createRealtimeReconnectHandler handles initial SUBSCRIBED, CHANNEL_ERROR, TIMED_OUT, CLOSED, repeated callbacks, and dispose', () => {
+  let recoveries = 0;
+  const handler = createRealtimeReconnectHandler(() => {
+    recoveries += 1;
+  });
+
+  // 1. Initial SUBSCRIBED does not trigger recovery
+  assert.equal(handler.handleStatus('SUBSCRIBED'), false);
+  assert.equal(recoveries, 0);
+
+  // 2. CHANNEL_ERROR -> SUBSCRIBED triggers recovery once
+  assert.equal(handler.handleStatus('CHANNEL_ERROR'), false);
+  assert.equal(handler.hasPendingDisconnect(), true);
+  assert.equal(handler.handleStatus('SUBSCRIBED'), true);
+  assert.equal(recoveries, 1);
+  assert.equal(handler.hasPendingDisconnect(), false);
+
+  // 5. Repeated SUBSCRIBED does not trigger duplicate recovery
+  assert.equal(handler.handleStatus('SUBSCRIBED'), false);
+  assert.equal(recoveries, 1);
+
+  // 3 & 6. Multiple unhealthy statuses (TIMED_OUT + CHANNEL_ERROR) before SUBSCRIBED trigger once
+  handler.handleStatus('TIMED_OUT');
+  handler.handleStatus('CHANNEL_ERROR');
+  assert.equal(handler.handleStatus('SUBSCRIBED'), true);
+  assert.equal(recoveries, 2);
+
+  // 4. CLOSED -> SUBSCRIBED triggers recovery once
+  handler.handleStatus('CLOSED');
+  assert.equal(handler.handleStatus('SUBSCRIBED'), true);
+  assert.equal(recoveries, 3);
+
+  // 7 & 8. dispose() prevents late callbacks after unmount or user/viewer change
+  handler.handleStatus('TIMED_OUT');
+  handler.dispose();
+  assert.equal(handler.hasPendingDisconnect(), false);
+  assert.equal(handler.handleStatus('SUBSCRIBED'), false);
+  assert.equal(recoveries, 3);
+});
+
+test('G6.5.4: routeItemActivityEvent, upsertSortedItem, and removeItemById handle targeted routing, fallback, ordering, and deletion', () => {
+  assert.deepEqual(
+    routeItemActivityEvent({ entity_type: 'item', entity_id: ITEM_ID, actor_id: AVANI_ID }, AKSHAY_ID),
+    { action: 'targeted', itemId: ITEM_ID }
+  );
+  assert.deepEqual(
+    routeItemActivityEvent({ entity_type: 'item', entity_id: ITEM_ID, actor_id: AKSHAY_ID }, AKSHAY_ID),
+    { action: 'ignore' }
+  );
+  assert.deepEqual(
+    routeItemActivityEvent({ entity_type: 'lead', entity_id: ITEM_ID, actor_id: AVANI_ID }, AKSHAY_ID),
+    { action: 'ignore' }
+  );
+  assert.deepEqual(
+    routeItemActivityEvent({ entity_type: 'item', entity_id: 'not-a-uuid', actor_id: AVANI_ID }, AKSHAY_ID),
+    { action: 'full' }
+  );
+  assert.deepEqual(
+    routeItemActivityEvent({ entity_type: 'item', entity_id: null, actor_id: AVANI_ID }, AKSHAY_ID),
+    { action: 'full' }
+  );
+
+  const list = [
+    { id: 'b', date: '2026-12-12', title: 'B' },
+    { id: 'a', date: '2026-12-10', title: 'A' },
+  ];
+  const updated = upsertSortedItem(list, { id: 'b', date: '2026-12-09', title: 'B-early' });
+  assert.deepEqual(updated.map((x) => [x.id, x.title]), [
+    ['b', 'B-early'],
+    ['a', 'A'],
+  ]);
+  assert.deepEqual(removeItemById(updated, 'a').map((x) => x.id), ['b']);
 });

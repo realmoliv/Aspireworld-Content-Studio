@@ -9,11 +9,13 @@ import {
   buildKeysetCursorFilter,
   filterActivityEventsForViewer,
   mergeActivityPage,
+  mergeRecoveredActivityHead,
   prependRealtimeActivityEvent,
   REVIEWER_ALLOWED_ENTITY_TYPES,
   type ActivityEventRecord,
   type ActivityFeedFilters,
 } from '@/lib/collaboration';
+import { createRealtimeReconnectHandler } from '@/lib/presence';
 
 const ACTIVITY_PAGE_SIZE = 20;
 
@@ -83,6 +85,8 @@ export function useActivityFeed(
   const mountedRef = useRef(true);
   const sequencerRef = useRef(createRequestSequencer());
   const cursorRef = useRef<{ createdAt: string; id: string } | null>(null);
+  const eventsRef = useRef<ActivityEventRecord[]>(events);
+  eventsRef.current = events;
   const loadMoreLockRef = useRef(false);
   const filtersRef = useRef(filters);
   filtersRef.current = filters;
@@ -230,13 +234,53 @@ export function useActivityFeed(
     }
   }, [enabled, viewerId, hasMore, isLoadingMore, filters, buildQuery]);
 
+  const recoverAfterDisconnect = useCallback(async () => {
+    if (!enabled || !isSupabaseConfigured || !viewerId) return;
+    const activeFilters = filtersRef.current;
+    const seqId = sequencerRef.current.next();
+    try {
+      const { data, error } = await buildQuery(activeFilters);
+      if (!mountedRef.current || !sequencerRef.current.isLatest(seqId) || error) return;
+      const rows = (data as ActivityEventRecord[]) || [];
+      if (eventsRef.current.length === 0) {
+        const more = rows.length > ACTIVITY_PAGE_SIZE;
+        const pageRows = more ? rows.slice(0, ACTIVITY_PAGE_SIZE) : rows;
+        const last = pageRows[pageRows.length - 1];
+        cursorRef.current = last ? { createdAt: last.created_at, id: last.id } : null;
+        setEvents(pageRows);
+        setHasMore(more);
+        setStatus(pageRows.length === 0 ? 'empty' : 'ok');
+        return;
+      }
+      setEvents((prev) =>
+        mergeRecoveredActivityHead(
+          prev,
+          rows,
+          isReviewer,
+          activeFilters,
+          ACTIVITY_PAGE_SIZE
+        )
+      );
+      setStatus('ok');
+    } catch {
+      // Transient recovery failure leaves current feed intact until next refresh/event
+    }
+  }, [enabled, viewerId, isReviewer, buildQuery]);
+
+  const recoverRef = useRef(recoverAfterDisconnect);
+  recoverRef.current = recoverAfterDisconnect;
+
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
-  // Single deduplicated Realtime subscription cleaned up on unmount.
+  // Single deduplicated Realtime subscription with reconnect recovery, cleaned up on unmount.
   useEffect(() => {
     if (!enabled || !isSupabaseConfigured || !viewerId) return;
+
+    const reconnect = createRealtimeReconnectHandler(() => {
+      void recoverRef.current();
+    });
 
     const channel = supabase
       .channel(`activity_feed:${viewerId}`)
@@ -256,9 +300,12 @@ export function useActivityFeed(
           setStatus('ok');
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        reconnect.handleStatus(status);
+      });
 
     return () => {
+      reconnect.dispose();
       void supabase.removeChannel(channel);
     };
   }, [enabled, viewerId, isReviewer]);

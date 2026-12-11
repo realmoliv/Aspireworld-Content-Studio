@@ -13,8 +13,10 @@ import {
   fetchUnreadNotificationCount,
   filterNotifications,
   formatNotificationEventLabel,
+  INITIAL_NOTIFICATION_FEED_STATE,
   mergeNotificationsPage,
   mergeRealtimeNotificationInsert,
+  notificationFeedReducer,
   resolveNotificationTarget,
 } from '../../src/lib/notifications.ts';
 
@@ -294,4 +296,150 @@ test('App.tsx wires independent header recentNotifications and toast feedback fo
   assert.match(appSrc, /items:\s*notificationsState\.recentNotifications/);
   assert.match(appSrc, /onMarkAllRead:\s*handleMarkAllRead/);
   assert.match(appSrc, /handleMarkAllRead[\s\S]*setToast/);
+});
+
+test('G6.5.1: notificationFeedReducer handles INSERT, duplicate INSERT, read INSERT, UPDATE, duplicate UPDATE, markAsRead, markAllRead, and non-negative clamping', () => {
+  const n1 = makeNotif({ id: 'n-1', read: false, created_at: '2026-12-11T01:00:00Z' });
+  const n2Read = makeNotif({ id: 'n-2', read: true, read_at: '2026-12-11T00:30:00Z', created_at: '2026-12-11T00:30:00Z' });
+  const n3 = makeNotif({ id: 'n-3', read: false, created_at: '2026-12-11T02:00:00Z' });
+
+  // 1. New unread INSERT increments unreadCount once
+  let state = notificationFeedReducer(INITIAL_NOTIFICATION_FEED_STATE, {
+    type: 'REALTIME_INSERT',
+    incoming: n1,
+    filter: 'all',
+    headerLimit: 15,
+  });
+  assert.equal(state.unreadCount, 1);
+  assert.equal(state.recentNotifications.length, 1);
+  assert.equal(state.notifications.length, 1);
+
+  // 2. Duplicate INSERT does not increment twice
+  state = notificationFeedReducer(state, {
+    type: 'REALTIME_INSERT',
+    incoming: n1,
+    filter: 'all',
+    headerLimit: 15,
+  });
+  assert.equal(state.unreadCount, 1);
+
+  // 3. Read INSERT does not increment
+  state = notificationFeedReducer(state, {
+    type: 'REALTIME_INSERT',
+    incoming: n2Read,
+    filter: 'all',
+    headerLimit: 15,
+  });
+  assert.equal(state.unreadCount, 1);
+
+  // 4. Unread-to-read UPDATE decrements once
+  state = notificationFeedReducer(state, {
+    type: 'REALTIME_UPDATE',
+    updated: { ...n1, read: true, read_at: '2026-12-11T01:10:00Z' },
+    filter: 'all',
+    headerLimit: 15,
+  });
+  assert.equal(state.unreadCount, 0);
+
+  // 5. Duplicate UPDATE does not decrement below 0 or change count twice
+  state = notificationFeedReducer(state, {
+    type: 'REALTIME_UPDATE',
+    updated: { ...n1, read: true, read_at: '2026-12-11T01:10:00Z' },
+    filter: 'all',
+    headerLimit: 15,
+  });
+  assert.equal(state.unreadCount, 0);
+
+  // 6. Read-to-unread UPDATE increments once
+  state = notificationFeedReducer(state, {
+    type: 'REALTIME_UPDATE',
+    updated: { ...n1, read: false, read_at: null },
+    filter: 'all',
+    headerLimit: 15,
+  });
+  assert.equal(state.unreadCount, 1);
+
+  // 7. MARK_READ on already-read notification does not decrement
+  state = notificationFeedReducer(state, {
+    type: 'MARK_READ',
+    notificationId: 'n-2',
+    readAt: '2026-12-11T01:15:00Z',
+    filter: 'all',
+  });
+  assert.equal(state.unreadCount, 1);
+
+  // 8. Optimistic MARK_READ followed by Realtime UPDATE does not double-decrement
+  state = notificationFeedReducer(state, {
+    type: 'MARK_READ',
+    notificationId: 'n-1',
+    readAt: '2026-12-11T01:20:00Z',
+    filter: 'all',
+  });
+  assert.equal(state.unreadCount, 0);
+  state = notificationFeedReducer(state, {
+    type: 'REALTIME_UPDATE',
+    updated: { ...n1, read: true, read_at: '2026-12-11T01:20:00Z' },
+    filter: 'all',
+    headerLimit: 15,
+  });
+  assert.equal(state.unreadCount, 0);
+
+  // 9. MARK_ALL_READ resets unreadCount to 0 and keeps counts non-negative
+  state = notificationFeedReducer(state, {
+    type: 'REALTIME_INSERT',
+    incoming: n3,
+    filter: 'unread',
+    headerLimit: 15,
+  });
+  assert.equal(state.unreadCount, 1);
+  state = notificationFeedReducer(state, {
+    type: 'MARK_ALL_READ',
+    readAt: '2026-12-11T02:05:00Z',
+    filter: 'unread',
+  });
+  assert.equal(state.unreadCount, 0);
+  assert.equal(state.notifications.length, 0);
+  assert.equal(state.recentNotifications.every((r) => r.read), true);
+});
+
+test('G6.5.1: header recentNotifications and history notifications remain independent across unread filter fetches and pagination', () => {
+  const recent1 = makeNotif({ id: 'rec-1', read: false, created_at: '2026-12-11T03:00:00Z' });
+  const recent2 = makeNotif({ id: 'rec-2', read: true, created_at: '2026-12-11T02:00:00Z' });
+  const olderPage2 = makeNotif({ id: 'old-3', read: false, created_at: '2026-12-11T01:00:00Z' });
+
+  let state = notificationFeedReducer(INITIAL_NOTIFICATION_FEED_STATE, {
+    type: 'SET_FETCHED',
+    rows: [recent1, recent2],
+    updateRecent: true,
+    unreadCount: 2,
+    headerLimit: 15,
+  });
+
+  // Switching history to unread filter preserves recentNotifications (which still includes recent2)
+  state = notificationFeedReducer(state, {
+    type: 'SET_FETCHED',
+    rows: [recent1],
+    updateRecent: false,
+    unreadCount: 2,
+    headerLimit: 15,
+  });
+  assert.deepEqual(state.recentNotifications.map((r) => r.id), ['rec-1', 'rec-2']);
+  assert.deepEqual(state.notifications.map((r) => r.id), ['rec-1']);
+
+  // Appending page 2 to history does not pollute header recentNotifications
+  state = notificationFeedReducer(state, {
+    type: 'APPEND_PAGE',
+    rows: [olderPage2],
+    filter: 'unread',
+  });
+  assert.deepEqual(state.notifications.map((r) => r.id), ['rec-1', 'old-3']);
+  assert.deepEqual(state.recentNotifications.map((r) => r.id), ['rec-1', 'rec-2']);
+
+  // Confirm useNotifications.ts uses useReducer(notificationFeedReducer, ...) without updater closure mutations
+  const hookSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/hooks/useNotifications.ts'),
+    'utf8'
+  );
+  assert.match(hookSrc, /useReducer\(\s*notificationFeedReducer/);
+  assert.doesNotMatch(hookSrc, /wasNewUnread|decremented\s*=/);
 });
