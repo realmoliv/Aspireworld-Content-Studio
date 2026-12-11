@@ -10,9 +10,12 @@ import {
   formatWorkspaceLabel,
   mapRealtimeStatusToConnectionState,
   normalizePresenceState,
+  removeItemById,
+  routeItemActivityEvent,
   sanitizeWorkspaceForPresence,
   selectItemCollaborators,
   summarizePresence,
+  upsertSortedItem,
 } from '../../src/lib/presence.ts';
 
 const AKSHAY_ID = '11111111-1111-1111-1111-111111111111';
@@ -130,7 +133,7 @@ test('usePresence and useContentStudio implement untrack/removeChannel cleanup a
     'utf8'
   );
   assert.match(studioSrc, /studio:sync:\$\{userId\}/);
-  assert.match(studioSrc, /ev\.actor_id !== userId/);
+  assert.match(studioSrc, /routeItemActivityEvent\(ev, userId\)/);
   assert.match(studioSrc, /removeChannel\(channel\)/);
 });
 
@@ -331,4 +334,38 @@ test('G6.5.2: createRealtimeReconnectHandler handles initial SUBSCRIBED, CHANNEL
   assert.equal(handler.hasPendingDisconnect(), false);
   assert.equal(handler.handleStatus('SUBSCRIBED'), false);
   assert.equal(recoveries, 3);
+});
+
+test('G6.5.4: routeItemActivityEvent, upsertSortedItem, and removeItemById handle targeted routing, fallback, ordering, and deletion', () => {
+  assert.deepEqual(
+    routeItemActivityEvent({ entity_type: 'item', entity_id: ITEM_ID, actor_id: AVANI_ID }, AKSHAY_ID),
+    { action: 'targeted', itemId: ITEM_ID }
+  );
+  assert.deepEqual(
+    routeItemActivityEvent({ entity_type: 'item', entity_id: ITEM_ID, actor_id: AKSHAY_ID }, AKSHAY_ID),
+    { action: 'ignore' }
+  );
+  assert.deepEqual(
+    routeItemActivityEvent({ entity_type: 'lead', entity_id: ITEM_ID, actor_id: AVANI_ID }, AKSHAY_ID),
+    { action: 'ignore' }
+  );
+  assert.deepEqual(
+    routeItemActivityEvent({ entity_type: 'item', entity_id: 'not-a-uuid', actor_id: AVANI_ID }, AKSHAY_ID),
+    { action: 'full' }
+  );
+  assert.deepEqual(
+    routeItemActivityEvent({ entity_type: 'item', entity_id: null, actor_id: AVANI_ID }, AKSHAY_ID),
+    { action: 'full' }
+  );
+
+  const list = [
+    { id: 'b', date: '2026-12-12', title: 'B' },
+    { id: 'a', date: '2026-12-10', title: 'A' },
+  ];
+  const updated = upsertSortedItem(list, { id: 'b', date: '2026-12-09', title: 'B-early' });
+  assert.deepEqual(updated.map((x) => [x.id, x.title]), [
+    ['b', 'B-early'],
+    ['a', 'A'],
+  ]);
+  assert.deepEqual(removeItemById(updated, 'a').map((x) => x.id), ['b']);
 });

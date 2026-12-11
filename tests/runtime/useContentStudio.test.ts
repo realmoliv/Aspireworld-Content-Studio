@@ -222,4 +222,210 @@ describe('useContentStudio Realtime synchronization (mounted React 19 hook)', ()
     });
     expect(result.current.items[0].title).toBe('Fresh Title');
   });
+
+  it('G6.5.4: targets valid item events, coalesces repeated events, preserves other items, and avoids full-list refetches', async () => {
+    const ITEM_2 = '44444444-4444-4444-4444-444444444444';
+    let fullListCount = 0;
+    const targetedCounts: Record<string, number> = {};
+
+    mockClient = createMockSupabase({
+      fromHandler: async (table, state) => {
+        if (table === 'items') {
+          const idEq = state.eqs.find(([col]) => col === 'id');
+          if (idEq) {
+            const targetId = String(idEq[1]);
+            targetedCounts[targetId] = (targetedCounts[targetId] || 0) + 1;
+            return {
+              data: [
+                {
+                  ...makeDbItem(targetId, `Targeted ${targetId}`),
+                  item_checklist: [{ id: 'chk-1', label: 'Edit', done: true, sort_order: 0 }],
+                },
+              ],
+              error: null,
+            };
+          }
+          fullListCount += 1;
+          return {
+            data: [makeDbItem(ITEM_1, 'Initial 1'), makeDbItem(ITEM_2, 'Initial 2')],
+            error: null,
+          };
+        }
+        if (table === 'item_accountability_summary') {
+          const idEq = state.eqs.find(([col]) => col === 'item_id');
+          if (idEq && String(idEq[1]) === ITEM_1) {
+            return { data: [{ item_id: ITEM_1, is_overdue: true, delay_event_count: 1 }], error: null };
+          }
+        }
+        return { data: [], error: null };
+      },
+    });
+
+    const { result } = renderHook(() => useContentStudio(USER_1, { enabled: true }));
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    expect(fullListCount).toBe(1);
+
+    vi.useFakeTimers();
+    const syncChannel = mockClient.channels.find((c) => c.name === `studio:sync:${USER_1}`)!;
+
+    // Repeated events for ITEM_1 within 500ms + one event for ITEM_2
+    act(() => {
+      syncChannel.emitPostgres('activity_events', 'INSERT', {
+        new: { entity_type: 'item', entity_id: ITEM_1, actor_id: USER_2 },
+      });
+      syncChannel.emitPostgres('activity_events', 'INSERT', {
+        new: { entity_type: 'item', entity_id: ITEM_1, actor_id: USER_2 },
+      });
+      syncChannel.emitPostgres('activity_events', 'INSERT', {
+        new: { entity_type: 'item', entity_id: ITEM_2, actor_id: USER_2 },
+      });
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+
+    // Zero extra full-list fetches; ITEM_1 coalesced to 1 targeted fetch, ITEM_2 fetched 1 time
+    expect(fullListCount).toBe(1);
+    expect(targetedCounts[ITEM_1]).toBe(1);
+    expect(targetedCounts[ITEM_2]).toBe(1);
+
+    const updated1 = result.current.items.find((i) => i.id === ITEM_1)!;
+    const updated2 = result.current.items.find((i) => i.id === ITEM_2)!;
+    expect(updated1.title).toBe(`Targeted ${ITEM_1}`);
+    expect(updated1.checklist[0].done).toBe(true);
+    expect(updated1.isOverdue).toBe(true);
+    expect(updated2.title).toBe(`Targeted ${ITEM_2}`);
+  });
+
+  it('G6.5.4: removes deleted/RLS-hidden items on empty targeted result and falls back to full refresh on invalid ID or error', async () => {
+    const ITEM_2 = '44444444-4444-4444-4444-444444444444';
+    let fullListCount = 0;
+    let simulateTargetedError = false;
+    let simulateDeleted = false;
+
+    mockClient = createMockSupabase({
+      fromHandler: async (table, state) => {
+        if (table === 'items') {
+          const idEq = state.eqs.find(([col]) => col === 'id');
+          if (idEq) {
+            if (simulateTargetedError) {
+              return { data: null, error: { message: 'Temporary failure' } };
+            }
+            if (simulateDeleted) {
+              return { data: [], error: null };
+            }
+            return { data: [makeDbItem(String(idEq[1]), 'Updated')], error: null };
+          }
+          fullListCount += 1;
+          return {
+            data: [makeDbItem(ITEM_1, `Full v${fullListCount}`), makeDbItem(ITEM_2, 'Keep 2')],
+            error: null,
+          };
+        }
+        return { data: [], error: null };
+      },
+    });
+
+    const { result } = renderHook(() => useContentStudio(USER_1, { enabled: true }));
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    expect(fullListCount).toBe(1);
+
+    vi.useFakeTimers();
+    const syncChannel = mockClient.channels.find((c) => c.name === `studio:sync:${USER_1}`)!;
+
+    // 1. Deleted / RLS-hidden item -> 0 rows removes item without full fetch
+    simulateDeleted = true;
+    act(() => {
+      syncChannel.emitPostgres('activity_events', 'INSERT', {
+        new: { entity_type: 'item', entity_id: ITEM_1, actor_id: USER_2 },
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(fullListCount).toBe(1);
+    expect(result.current.items.map((i) => i.id)).toEqual([ITEM_2]);
+
+    // 2. Targeted query error -> falls back to full fetchItems()
+    simulateDeleted = false;
+    simulateTargetedError = true;
+    act(() => {
+      syncChannel.emitPostgres('activity_events', 'INSERT', {
+        new: { entity_type: 'item', entity_id: ITEM_2, actor_id: USER_2 },
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(fullListCount).toBe(2);
+
+    // 3. Invalid entity_id -> falls back to full fetchItems()
+    simulateTargetedError = false;
+    act(() => {
+      syncChannel.emitPostgres('activity_events', 'INSERT', {
+        new: { entity_type: 'item', entity_id: 'not-a-uuid', actor_id: USER_2 },
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(fullListCount).toBe(3);
+  });
+
+  it('G6.5.4: prevents stale targeted responses from overwriting newer targeted or full fetches', async () => {
+    let resolveSlowTargeted: ((val: any) => void) | null = null;
+    let targetedCall = 0;
+    let fullListCount = 0;
+
+    mockClient = createMockSupabase({
+      fromHandler: async (table, state) => {
+        if (table === 'items') {
+          const idEq = state.eqs.find(([col]) => col === 'id');
+          if (idEq) {
+            targetedCall += 1;
+            if (targetedCall === 1) {
+              return new Promise((resolve) => {
+                resolveSlowTargeted = resolve;
+              });
+            }
+            return { data: [makeDbItem(ITEM_1, 'Newer Targeted')], error: null };
+          }
+          fullListCount += 1;
+          return { data: [makeDbItem(ITEM_1, `Full v${fullListCount}`)], error: null };
+        }
+        return { data: [], error: null };
+      },
+    });
+
+    const { result } = renderHook(() => useContentStudio(USER_1, { enabled: true }));
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+
+    vi.useFakeTimers();
+    const syncChannel = mockClient.channels.find((c) => c.name === `studio:sync:${USER_1}`)!;
+
+    // Start slow targeted fetch #1
+    act(() => {
+      syncChannel.emitPostgres('activity_events', 'INSERT', {
+        new: { entity_type: 'item', entity_id: ITEM_1, actor_id: USER_2 },
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(resolveSlowTargeted).toBeTypeOf('function');
+
+    // Trigger full refresh while targeted #1 is still in flight
+    await act(async () => {
+      await result.current.refreshItems();
+    });
+    expect(result.current.items[0].title).toBe('Full v2');
+
+    // Now resolve slow targeted #1 — must be superseded by full refresh epoch
+    await act(async () => {
+      resolveSlowTargeted?.({ data: [makeDbItem(ITEM_1, 'Stale Targeted')], error: null });
+      await Promise.resolve();
+    });
+    expect(result.current.items[0].title).toBe('Full v2');
+  });
 });

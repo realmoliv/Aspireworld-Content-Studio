@@ -5,7 +5,13 @@ import { getChecklistForType, defaultTeamMembers, getTeamMemberAvatar } from '@/
 import type { Database } from '@/lib/database.types';
 import type { TeamMember, Lead, LeadActivity, CommentItem } from '@/types';
 import { getLocalTodayDate, validateNewLeadForm, type NewLeadInput } from '@/lib/leadValidation';
-import { createLatestRequestGuard, createRealtimeReconnectHandler } from '@/lib/presence';
+import {
+  createLatestRequestGuard,
+  createRealtimeReconnectHandler,
+  removeItemById,
+  routeItemActivityEvent,
+  upsertSortedItem,
+} from '@/lib/presence';
 import {
   createComment,
   editComment as editCommentService,
@@ -190,6 +196,19 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
   itemsRef.current = items;
   const itemsFetchGuardRef = useRef(createLatestRequestGuard());
   const commentFetchGuardRef = useRef(createLatestRequestGuard());
+  const fullFetchEpochRef = useRef(0);
+  const itemFetchSeqRef = useRef(0);
+  const itemFetchTokensRef = useRef<Map<string, number>>(new Map());
+  const mountedRef = useRef(true);
+  const activeUserIdRef = useRef<string | undefined>(userId);
+  activeUserIdRef.current = userId;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [leads, setLeads] = useState<Lead[]>([]);
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>(defaultTeamMembers);
   const [mentionCandidates, setMentionCandidates] = useState<MentionCandidate[]>([]);
@@ -258,44 +277,126 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     return res.data;
   }, [enabled]);
 
+  const ITEMS_SELECT = `
+    *,
+    assignee:profiles!items_assignee_id_fkey(full_name),
+    item_references(*),
+    item_shots(*),
+    item_assets(*),
+    item_checklist(*),
+    item_comments(
+      id,
+      item_id,
+      lead_id,
+      author_id,
+      author_name,
+      body,
+      created_at,
+      updated_at,
+      deleted_at,
+      deleted_by,
+      author:profiles!item_comments_author_id_fkey(full_name),
+      comment_mentions(mentioned_id)
+    )
+  `;
+  const ACCOUNTABILITY_SUMMARY_SELECT =
+    'item_id, is_overdue, is_excused, delay_event_count, revision_count, needs_delay_explanation, latest_delay_reason';
+
+  const normalizeDbItemRow = useCallback((row: any, acc: any): Item => {
+    return {
+      id: row.id,
+      title: row.title,
+      type: row.content_type as ContentType,
+      pillar: row.pillar as Pillar,
+      goal: row.goal,
+      date: row.post_date,
+      time: (row.post_time || '18:30').slice(0, 5),
+      status: row.status as Status,
+      size: (row.size as 'small' | 'medium' | 'large' | null) ?? null,
+      submittedForReviewAt: row.submitted_for_review_at ?? null,
+      approvedBy: row.approved_by ?? null,
+      approvedAt: row.approved_at ?? null,
+      hasBeenApprovedOnce: Boolean(row.has_been_approved_once),
+      approvalCount: Number(row.approval_count || 0),
+      currentApprovalEventId: row.current_approval_event_id ?? null,
+      isLegacyApproved: Boolean(row.is_legacy_approved),
+      assignee: row.assignee?.full_name || '',
+      assigneeId: row.assignee_id,
+      createdBy: row.created_by ?? null,
+      priority: row.priority,
+      brief: row.brief || '',
+      dueDate: row.due_date ?? null,
+      originalDueDate: row.original_due_date ?? null,
+      isOverdue: acc ? Boolean(acc.is_overdue) : undefined,
+      isExcused: acc ? Boolean(acc.is_excused) : undefined,
+      delayEventCount: acc ? Number(acc.delay_event_count || 0) : undefined,
+      revisionCount: acc ? Number(acc.revision_count || 0) : undefined,
+      needsDelayExplanation: acc ? Boolean(acc.needs_delay_explanation) : undefined,
+      latestDelayReason: acc ? (acc.latest_delay_reason ?? null) : undefined,
+      copy: {
+        onScreen: row.copy_on_screen || '',
+        caption: row.copy_caption || '',
+        hashtags: row.copy_hashtags || '',
+        cta: row.copy_cta || '',
+        script: row.copy_script || '',
+      },
+      references: (row.item_references || [])
+        .sort((a: any, b: any) => a.sort_order - b.sort_order)
+        .map((r: any) => ({
+          id: r.id,
+          url: r.url || '',
+          label: r.label,
+          instruction: r.instruction || '',
+          type: r.ref_type,
+        })),
+      shots: (row.item_shots || [])
+        .sort((a: any, b: any) => a.sort_order - b.sort_order)
+        .map((s: any) => ({
+          id: s.id,
+          order: s.shot_order,
+          visual: s.visual || '',
+          text: s.text_on_screen || '',
+        })),
+      specs: specMap[row.content_type] || [],
+      assets: (row.item_assets || []).map((a: any) => ({
+        id: a.id,
+        name: a.file_name,
+        version: a.version_label,
+        storage_path: a.storage_path,
+        file_size: a.file_size,
+        mime_type: a.mime_type,
+        uploaded_at: a.uploaded_at,
+      })),
+      checklist: (row.item_checklist || [])
+        .sort((a: any, b: any) => a.sort_order - b.sort_order)
+        .map((c: any) => ({
+          id: c.id,
+          label: c.label,
+          done: c.done,
+        })),
+      comments: (row.item_comments || [])
+        .sort((a: any, b: any) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+        .map((c: any) => mapCommentRowToCommentItem(c)),
+      verifyDate: row.verify_date,
+    };
+  }, []);
+
   // Fetch all items with relations from Supabase (sequenced to prevent stale overwrites)
   const fetchItems = useCallback(async () => {
     if (!isSupabaseConfigured || !enabled) {
       return;
     }
+    fullFetchEpochRef.current += 1;
     const reqToken = itemsFetchGuardRef.current.next();
     try {
       const [itemsRes, summaryRes] = await Promise.all([
         supabase
           .from('items')
-          .select(`
-            *,
-            assignee:profiles!items_assignee_id_fkey(full_name),
-            item_references(*),
-            item_shots(*),
-            item_assets(*),
-            item_checklist(*),
-            item_comments(
-              id,
-              item_id,
-              lead_id,
-              author_id,
-              author_name,
-              body,
-              created_at,
-              updated_at,
-              deleted_at,
-              deleted_by,
-              author:profiles!item_comments_author_id_fkey(full_name),
-              comment_mentions(mentioned_id)
-            )
-          `)
+          .select(ITEMS_SELECT)
           .order('post_date', { ascending: true }),
         supabase
           .from('item_accountability_summary')
-          .select(
-            'item_id, is_overdue, is_excused, delay_event_count, revision_count, needs_delay_explanation, latest_delay_reason'
-          ),
+          .select(ACCOUNTABILITY_SUMMARY_SELECT),
       ]);
 
       const { data: rawItems, error: itemsErr } = itemsRes;
@@ -313,99 +414,76 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         }
       }
 
-      const mapped: Item[] = (rawItems || []).map((row: any) => {
-        const acc = summaryMap.get(row.id);
-        return {
-          id: row.id,
-          title: row.title,
-          type: row.content_type as ContentType,
-          pillar: row.pillar as Pillar,
-          goal: row.goal,
-          date: row.post_date,
-          time: (row.post_time || '18:30').slice(0, 5),
-          status: row.status as Status,
-          size: (row.size as 'small' | 'medium' | 'large' | null) ?? null,
-          submittedForReviewAt: row.submitted_for_review_at ?? null,
-          approvedBy: row.approved_by ?? null,
-          approvedAt: row.approved_at ?? null,
-          hasBeenApprovedOnce: Boolean(row.has_been_approved_once),
-          approvalCount: Number(row.approval_count || 0),
-          currentApprovalEventId: row.current_approval_event_id ?? null,
-          isLegacyApproved: Boolean(row.is_legacy_approved),
-          assignee: row.assignee?.full_name || '',
-          assigneeId: row.assignee_id,
-          createdBy: row.created_by ?? null,
-          priority: row.priority,
-          brief: row.brief || '',
-          dueDate: row.due_date ?? null,
-          originalDueDate: row.original_due_date ?? null,
-          isOverdue: acc ? Boolean(acc.is_overdue) : undefined,
-          isExcused: acc ? Boolean(acc.is_excused) : undefined,
-          delayEventCount: acc ? Number(acc.delay_event_count || 0) : undefined,
-          revisionCount: acc ? Number(acc.revision_count || 0) : undefined,
-          needsDelayExplanation: acc ? Boolean(acc.needs_delay_explanation) : undefined,
-          latestDelayReason: acc ? (acc.latest_delay_reason ?? null) : undefined,
-        copy: {
-          onScreen: row.copy_on_screen || '',
-          caption: row.copy_caption || '',
-          hashtags: row.copy_hashtags || '',
-          cta: row.copy_cta || '',
-          script: row.copy_script || '',
-        },
-        references: (row.item_references || [])
-          .sort((a: any, b: any) => a.sort_order - b.sort_order)
-          .map((r: any) => ({
-            id: r.id,
-            url: r.url || '',
-            label: r.label,
-            instruction: r.instruction || '',
-            type: r.ref_type,
-          })),
-        shots: (row.item_shots || [])
-          .sort((a: any, b: any) => a.sort_order - b.sort_order)
-          .map((s: any) => ({
-            id: s.id,
-            order: s.shot_order,
-            visual: s.visual || '',
-            text: s.text_on_screen || '',
-          })),
-        specs: specMap[row.content_type] || [],
-        assets: (row.item_assets || []).map((a: any) => ({
-          id: a.id,
-          name: a.file_name,
-          version: a.version_label,
-          storage_path: a.storage_path,
-          file_size: a.file_size,
-          mime_type: a.mime_type,
-          uploaded_at: a.uploaded_at,
-        })),
-        checklist: (row.item_checklist || [])
-          .sort((a: any, b: any) => a.sort_order - b.sort_order)
-          .map((c: any) => ({
-            id: c.id,
-            label: c.label,
-            done: c.done,
-          })),
-        comments: (row.item_comments || [])
-          .sort((a: any, b: any) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
-          .map((c: any) => mapCommentRowToCommentItem(c)),
-        verifyDate: row.verify_date,
-      };
-      });
+      const mapped: Item[] = (rawItems || []).map((row: any) =>
+        normalizeDbItemRow(row, summaryMap.get(row.id))
+      );
 
-      if (!itemsFetchGuardRef.current.isLatest(reqToken)) {
+      if (!mountedRef.current || !itemsFetchGuardRef.current.isLatest(reqToken)) {
         return;
       }
       setError(null);
       setItems(mapped);
     } catch (e: any) {
-      if (!itemsFetchGuardRef.current.isLatest(reqToken)) {
+      if (!mountedRef.current || !itemsFetchGuardRef.current.isLatest(reqToken)) {
         return;
       }
       console.error('Failed to fetch items:', e);
       setError(e.message);
     }
-  }, [enabled]);
+  }, [enabled, normalizeDbItemRow]);
+
+  // Targeted single-item fetch for Realtime item events (falls back to fetchItems on error)
+  const fetchItemById = useCallback(
+    async (itemId: string) => {
+      if (!isSupabaseConfigured || !enabled || !itemId) {
+        return;
+      }
+      const startEpoch = fullFetchEpochRef.current;
+      const startUserId = activeUserIdRef.current;
+      const token = (itemFetchSeqRef.current += 1);
+      itemFetchTokensRef.current.set(itemId, token);
+
+      const isCurrent = () =>
+        mountedRef.current &&
+        activeUserIdRef.current === startUserId &&
+        fullFetchEpochRef.current === startEpoch &&
+        itemFetchTokensRef.current.get(itemId) === token;
+
+      try {
+        const [itemRes, summaryRes] = await Promise.all([
+          supabase.from('items').select(ITEMS_SELECT).eq('id', itemId),
+          supabase
+            .from('item_accountability_summary')
+            .select(ACCOUNTABILITY_SUMMARY_SELECT)
+            .eq('item_id', itemId),
+        ]);
+
+        if (!isCurrent()) return;
+
+        if (itemRes.error) {
+          void fetchItems();
+          return;
+        }
+
+        const rows = Array.isArray(itemRes.data) ? itemRes.data : [];
+        if (rows.length === 0) {
+          // Item deleted or no longer visible under RLS: do not retain stale inaccessible state
+          setItems((curr) => removeItemById(curr, itemId));
+          return;
+        }
+
+        const summaryRow =
+          !summaryRes.error && Array.isArray(summaryRes.data) ? summaryRes.data[0] : undefined;
+        const mapped = normalizeDbItemRow(rows[0], summaryRow);
+        setItems((curr) => upsertSortedItem(curr, mapped));
+      } catch {
+        if (isCurrent()) {
+          void fetchItems();
+        }
+      }
+    },
+    [enabled, fetchItems, normalizeDbItemRow]
+  );
 
   // Fetch leads
   const fetchLeads = useCallback(async (membersOverride?: TeamMember[]) => {
@@ -538,8 +616,16 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     if (!enabled || !isSupabaseConfigured || !userId) return;
 
     let itemsTimer: ReturnType<typeof setTimeout> | null = null;
+    const perItemTimers = new Map<string, ReturnType<typeof setTimeout>>();
     let commentTimer: ReturnType<typeof setTimeout> | null = null;
     let pendingCommentItemId: string | null = null;
+
+    const clearAllPerItemTimers = () => {
+      for (const timer of perItemTimers.values()) {
+        clearTimeout(timer);
+      }
+      perItemTimers.clear();
+    };
 
     clearPendingCommentTimerRef.current = () => {
       pendingCommentItemId = null;
@@ -555,6 +641,16 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         itemsTimer = null;
         void fetchItems();
       }, 500);
+    };
+
+    const scheduleTargetedItemRefresh = (itemId: string) => {
+      const existingTimer = perItemTimers.get(itemId);
+      if (existingTimer) clearTimeout(existingTimer);
+      const timer = setTimeout(() => {
+        perItemTimers.delete(itemId);
+        void fetchItemById(itemId);
+      }, 500);
+      perItemTimers.set(itemId, timer);
     };
 
     const scheduleCommentRefresh = (itemId: string) => {
@@ -575,6 +671,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         clearTimeout(itemsTimer);
         itemsTimer = null;
       }
+      clearAllPerItemTimers();
       void fetchItems();
       const openItemId = activeSyncCommentItemRef.current;
       if (openItemId) {
@@ -593,9 +690,13 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'activity_events' },
         (payload) => {
-          const ev = payload.new as { entity_type?: string; actor_id?: string | null } | undefined;
-          if (!ev) return;
-          if (ev.entity_type === 'item' && ev.actor_id !== userId) {
+          const ev = payload.new as
+            | { entity_type?: string | null; entity_id?: string | null; actor_id?: string | null }
+            | undefined;
+          const route = routeItemActivityEvent(ev, userId);
+          if (route.action === 'targeted') {
+            scheduleTargetedItemRefresh(route.itemId);
+          } else if (route.action === 'full') {
             scheduleItemsRefresh();
           }
         }
@@ -620,10 +721,11 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
       reconnect.dispose();
       clearPendingCommentTimerRef.current = null;
       if (itemsTimer) clearTimeout(itemsTimer);
+      clearAllPerItemTimers();
       if (commentTimer) clearTimeout(commentTimer);
       void supabase.removeChannel(channel);
     };
-  }, [enabled, fetchItems, userId]);
+  }, [enabled, fetchItemById, fetchItems, userId]);
 
   // Mutations
   const updateItem = async (id: string, patch: Partial<Item>): Promise<{ ok: boolean; error?: string }> => {
