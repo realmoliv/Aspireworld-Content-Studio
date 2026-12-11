@@ -4,6 +4,7 @@ import { Button, Avatar } from '@/components/ui';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import type { Theme } from '@/hooks/useTheme';
 import type { NotificationRecord } from '@/lib/accountability';
+import { formatNotificationEventLabel } from '@/lib/notifications';
 
 interface AppLayoutProps {
   children: React.ReactNode;
@@ -256,11 +257,13 @@ export function AppLayout({
                     notifications.status === 'permission_denied' ||
                     notifications.status === 'network' ? (
                       <p className="perf-muted">{notifications.errorMessage}</p>
+                    ) : notifications.status === 'loading' && notifications.items.length === 0 ? (
+                      <p className="perf-muted">Loading notifications...</p>
                     ) : notifications.items.length === 0 ? (
                       <p className="perf-muted">No notifications yet.</p>
                     ) : (
                       <div className="notif-list">
-                        {notifications.items.map((n) => (
+                        {notifications.items.slice(0, 10).map((n) => (
                           <button
                             key={n.id}
                             type="button"
@@ -274,11 +277,26 @@ export function AppLayout({
                               <strong>{n.title}</strong>
                               <small>{n.created_at.slice(0, 10)}</small>
                             </div>
+                            <span className="notif-event-tag">
+                              {formatNotificationEventLabel(n.event_type)}
+                            </span>
                             <p>{n.message}</p>
                           </button>
                         ))}
                       </div>
                     )}
+                    <div className="notif-popover-foot">
+                      <button
+                        type="button"
+                        className="perf-link-btn"
+                        onClick={() => {
+                          setNotifOpen(false);
+                          navigate('/notifications');
+                        }}
+                      >
+                        View all notifications
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>

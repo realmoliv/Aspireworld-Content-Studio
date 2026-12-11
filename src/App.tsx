@@ -13,13 +13,15 @@ import { TemplatesView } from '@/views/TemplatesView';
 import { PlannerView } from '@/views/PlannerView';
 import { LeadsView } from '@/views/LeadsView';
 import { PerformanceView } from '@/views/PerformanceView';
+import { NotificationsView } from '@/views/NotificationsView';
 import { DetailDrawer } from '@/views/DetailDrawer';
 import { AddItemDrawer } from '@/components/AddItemDrawer';
 import { usePerformanceData } from '@/hooks/usePerformanceData';
 import { useAccountability } from '@/hooks/useAccountability';
 import { useNotifications } from '@/hooks/useNotifications';
 import { useActivityFeed } from '@/hooks/useActivityFeed';
-import { parseNotificationRoute } from '@/lib/accountability';
+import { resolveNotificationTarget } from '@/lib/notifications';
+import type { NotificationRecord } from '@/lib/accountability';
 import { makeItem, pillars, getUserDesignation, getTeamMemberAvatar } from '@/constants';
 import { getLocalTodayDate } from '@/lib/leadValidation';
 import type { Item, Lead, Pillar, ContentType, FilterState, ReferenceItem } from '@/types';
@@ -582,6 +584,37 @@ function ContentStudioApp() {
       ? getUserDesignation(displayName, role, user?.email)
       : 'UNVERIFIED';
 
+  const handleOpenNotification = (n: NotificationRecord) => {
+    if (!n.read) {
+      void notificationsState.markAsRead(n.id).then((res) => {
+        if (res?.message) setToast(res.message);
+      });
+    }
+    const itemIds = new Set(items.map((i) => i.id));
+    const leadIds = new Set(leads.map((l) => l.id));
+    const resolution = resolveNotificationTarget(n, {
+      canAccessLeads,
+      itemIds,
+      leadIds,
+      isLoaded: studio.isLoaded || !isSupabaseConfigured,
+    });
+    if (resolution.kind === 'route') {
+      navigate(resolution.path);
+    } else if (resolution.kind === 'blocked' || resolution.kind === 'missing') {
+      setToast(resolution.reason);
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    const res = await notificationsState.markAllRead();
+    if (res?.message) {
+      setToast(res.message);
+    } else if (!res?.ok) {
+      setToast('Failed to mark notifications as read.');
+    }
+    return res;
+  };
+
   return (
     <AppLayout
       profileName={displayName}
@@ -595,19 +628,13 @@ function ContentStudioApp() {
       onToggleTheme={toggleTheme}
       canAccessLeads={canAccessLeads}
       notifications={{
-        items: notificationsState.notifications,
+        items: notificationsState.recentNotifications,
         unreadCount: notificationsState.unreadCount,
         status: notificationsState.status,
         errorMessage: notificationsState.errorMessage,
         onMarkRead: notificationsState.markAsRead,
-        onMarkAllRead: notificationsState.markAllRead,
-        onOpenNotification: (n) => {
-          if (!n.read) void notificationsState.markAsRead(n.id);
-          const target = parseNotificationRoute(n.action_url, n.entity_type, n.entity_id);
-          if (target) {
-            navigate(target);
-          }
-        },
+        onMarkAllRead: handleMarkAllRead,
+        onOpenNotification: handleOpenNotification,
       }}
     >
       {isConnected && !studio.isLoaded ? (
@@ -718,6 +745,30 @@ function ContentStudioApp() {
                 isReviewer={performanceViewerAuth.isReviewer}
                 activityFeed={activityFeed}
                 onOpenItem={handleOpenItem}
+              />
+            ) : (
+              <Navigate to="/calendar" replace />
+            )
+          }
+        />
+        <Route
+          path="/notifications"
+          element={
+            canAccessRoute({ canAccessStudio, canAccessLeads }, '/notifications') ? (
+              <NotificationsView
+                items={notificationsState.notifications}
+                unreadCount={notificationsState.unreadCount}
+                filter={notificationsState.filter}
+                onChangeFilter={notificationsState.setFilter}
+                status={notificationsState.status}
+                errorMessage={notificationsState.errorMessage}
+                hasMore={notificationsState.hasMore}
+                loadingMore={notificationsState.loadingMore}
+                onLoadMore={notificationsState.loadMore}
+                onRefresh={notificationsState.refresh}
+                onMarkRead={notificationsState.markAsRead}
+                onMarkAllRead={handleMarkAllRead}
+                onOpenNotification={handleOpenNotification}
               />
             ) : (
               <Navigate to="/calendar" replace />
