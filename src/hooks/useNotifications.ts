@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import {
   buildNotificationReadPatch,
@@ -7,15 +7,12 @@ import {
   type NotificationRecord,
 } from '@/lib/accountability';
 import {
-  applyMarkAllReadLocally,
-  applyMarkReadLocally,
-  applyRealtimeNotificationUpdate,
   createNotificationRequestSequencer,
   fetchNotificationsPage,
   fetchUnreadNotificationCount,
   filterNotifications,
-  mergeNotificationsPage,
-  mergeRealtimeNotificationInsert,
+  INITIAL_NOTIFICATION_FEED_STATE,
+  notificationFeedReducer,
   NOTIFICATIONS_PAGE_SIZE,
   type NotificationCursor,
   type NotificationFilter,
@@ -45,9 +42,10 @@ const DEMO_NOTIFICATIONS: NotificationRecord[] = [
 
 export function useNotifications(userId: string | null | undefined, enabled: boolean) {
   const [status, setStatus] = useState<NotificationsStatus>('idle');
-  const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
-  const [recentNotifications, setRecentNotifications] = useState<NotificationRecord[]>([]);
-  const [unreadCount, setUnreadCount] = useState<number>(0);
+  const [feedState, dispatch] = useReducer(
+    notificationFeedReducer,
+    INITIAL_NOTIFICATION_FEED_STATE
+  );
   const [filter, setFilter] = useState<NotificationFilter>('all');
   const [hasMore, setHasMore] = useState<boolean>(false);
   const [loadingMore, setLoadingMore] = useState<boolean>(false);
@@ -66,9 +64,14 @@ export function useNotifications(userId: string | null | undefined, enabled: boo
 
       if (!isSupabaseConfigured) {
         if (!sequencerRef.current.isFetchCurrent(seq)) return;
-        setRecentNotifications(DEMO_NOTIFICATIONS);
-        setNotifications(filterNotifications(DEMO_NOTIFICATIONS, requestFilter));
-        setUnreadCount(DEMO_NOTIFICATIONS.filter((n) => !n.read).length);
+        dispatch({
+          type: 'SET_FETCHED',
+          rows: filterNotifications(DEMO_NOTIFICATIONS, requestFilter),
+          recentRows: DEMO_NOTIFICATIONS,
+          updateRecent: true,
+          unreadCount: DEMO_NOTIFICATIONS.filter((n) => !n.read).length,
+          headerLimit: HEADER_RECENT_LIMIT,
+        });
         setHasMore(false);
         cursorRef.current = null;
         setStatus('ok');
@@ -78,9 +81,7 @@ export function useNotifications(userId: string | null | undefined, enabled: boo
 
       if (!userId) {
         if (!sequencerRef.current.isFetchCurrent(seq)) return;
-        setNotifications([]);
-        setRecentNotifications([]);
-        setUnreadCount(0);
+        dispatch({ type: 'RESET' });
         setHasMore(false);
         cursorRef.current = null;
         setStatus('idle');
@@ -112,15 +113,15 @@ export function useNotifications(userId: string | null | undefined, enabled: boo
         return;
       }
 
-      setNotifications(pageRes.rows);
-      if (requestFilter === 'all') {
-        setRecentNotifications(pageRes.rows.slice(0, HEADER_RECENT_LIMIT));
-      }
+      dispatch({
+        type: 'SET_FETCHED',
+        rows: pageRes.rows,
+        updateRecent: requestFilter === 'all',
+        unreadCount: countRes.ok ? countRes.count : pageRes.rows.filter((n) => !n.read).length,
+        headerLimit: HEADER_RECENT_LIMIT,
+      });
       setHasMore(pageRes.hasMore);
       cursorRef.current = pageRes.nextCursor;
-      setUnreadCount(
-        countRes.ok ? countRes.count : pageRes.rows.filter((n) => !n.read).length
-      );
       setStatus('ok');
       setErrorMessage(null);
     },
@@ -154,7 +155,7 @@ export function useNotifications(userId: string | null | undefined, enabled: boo
         return;
       }
 
-      setNotifications((prev) => mergeNotificationsPage(prev, res.rows, requestFilter));
+      dispatch({ type: 'APPEND_PAGE', rows: res.rows, filter: requestFilter });
       setHasMore(res.hasMore);
       cursorRef.current = res.nextCursor;
     } finally {
@@ -167,9 +168,7 @@ export function useNotifications(userId: string | null | undefined, enabled: boo
   useEffect(() => {
     if (!enabled) {
       sequencerRef.current.invalidateAll();
-      setNotifications([]);
-      setRecentNotifications([]);
-      setUnreadCount(0);
+      dispatch({ type: 'RESET' });
       setHasMore(false);
       setLoadingMore(false);
       cursorRef.current = null;
@@ -197,20 +196,12 @@ export function useNotifications(userId: string | null | undefined, enabled: boo
         (payload) => {
           const incoming = payload.new as NotificationRecord | undefined;
           if (!incoming || !incoming.id) return;
-          let wasNewUnread = false;
-          setRecentNotifications((prev) => {
-            const res = mergeRealtimeNotificationInsert(prev, incoming, 'all');
-            wasNewUnread = res.insertedNewUnread;
-            return res.rows.slice(0, HEADER_RECENT_LIMIT);
+          dispatch({
+            type: 'REALTIME_INSERT',
+            incoming,
+            filter: filterRef.current,
+            headerLimit: HEADER_RECENT_LIMIT,
           });
-          setNotifications((prev) => {
-            const res = mergeRealtimeNotificationInsert(prev, incoming, filterRef.current);
-            if (!wasNewUnread) wasNewUnread = res.insertedNewUnread;
-            return res.rows;
-          });
-          if (wasNewUnread) {
-            setUnreadCount((c) => c + 1);
-          }
         }
       )
       .on(
@@ -224,20 +215,12 @@ export function useNotifications(userId: string | null | undefined, enabled: boo
         (payload) => {
           const updated = payload.new as NotificationRecord | undefined;
           if (!updated || !updated.id) return;
-          let delta = 0;
-          setRecentNotifications((prev) => {
-            const res = applyRealtimeNotificationUpdate(prev, updated, 'all');
-            delta = res.unreadDelta;
-            return res.rows.slice(0, HEADER_RECENT_LIMIT);
+          dispatch({
+            type: 'REALTIME_UPDATE',
+            updated,
+            filter: filterRef.current,
+            headerLimit: HEADER_RECENT_LIMIT,
           });
-          setNotifications((prev) => {
-            const res = applyRealtimeNotificationUpdate(prev, updated, filterRef.current);
-            if (delta === 0) delta = res.unreadDelta;
-            return res.rows;
-          });
-          if (delta !== 0) {
-            setUnreadCount((c) => Math.max(0, c + delta));
-          }
         }
       )
       .subscribe((subStatus) => {
@@ -258,18 +241,12 @@ export function useNotifications(userId: string | null | undefined, enabled: boo
     async (notificationId: string): Promise<{ ok: boolean; message?: string }> => {
       const patch = buildNotificationReadPatch();
       if (!isSupabaseConfigured) {
-        let decremented = false;
-        setRecentNotifications((prev) => {
-          const res = applyMarkReadLocally(prev, notificationId, patch.read_at, 'all');
-          decremented = res.decremented;
-          return res.rows;
+        dispatch({
+          type: 'MARK_READ',
+          notificationId,
+          readAt: patch.read_at,
+          filter: filterRef.current,
         });
-        setNotifications((prev) => {
-          const res = applyMarkReadLocally(prev, notificationId, patch.read_at, filterRef.current);
-          if (!decremented) decremented = res.decremented;
-          return res.rows;
-        });
-        if (decremented) setUnreadCount((c) => Math.max(0, c - 1));
         return { ok: true, message: formatDemoWriteNotice('Marked notification read.') };
       }
 
@@ -283,20 +260,12 @@ export function useNotifications(userId: string | null | undefined, enabled: boo
         if (error) {
           return { ok: false, message: mapAccountabilityError(error).message };
         }
-        let decremented = false;
-        setRecentNotifications((prev) => {
-          const res = applyMarkReadLocally(prev, notificationId, patch.read_at, 'all');
-          decremented = res.decremented;
-          return res.rows;
+        dispatch({
+          type: 'MARK_READ',
+          notificationId,
+          readAt: patch.read_at,
+          filter: filterRef.current,
         });
-        setNotifications((prev) => {
-          const res = applyMarkReadLocally(prev, notificationId, patch.read_at, filterRef.current);
-          if (!decremented) decremented = res.decremented;
-          return res.rows;
-        });
-        if (decremented) {
-          setUnreadCount((c) => Math.max(0, c - 1));
-        }
         return { ok: true };
       } catch (err) {
         return { ok: false, message: mapAccountabilityError(err).message };
@@ -308,9 +277,11 @@ export function useNotifications(userId: string | null | undefined, enabled: boo
   const markAllRead = useCallback(async (): Promise<{ ok: boolean; message?: string }> => {
     const patch = buildNotificationReadPatch();
     if (!isSupabaseConfigured) {
-      setRecentNotifications((prev) => applyMarkAllReadLocally(prev, patch.read_at, 'all'));
-      setNotifications((prev) => applyMarkAllReadLocally(prev, patch.read_at, filterRef.current));
-      setUnreadCount(0);
+      dispatch({
+        type: 'MARK_ALL_READ',
+        readAt: patch.read_at,
+        filter: filterRef.current,
+      });
       return { ok: true, message: formatDemoWriteNotice('All notifications marked read.') };
     }
 
@@ -324,9 +295,11 @@ export function useNotifications(userId: string | null | undefined, enabled: boo
       if (error) {
         return { ok: false, message: mapAccountabilityError(error).message };
       }
-      setRecentNotifications((prev) => applyMarkAllReadLocally(prev, patch.read_at, 'all'));
-      setNotifications((prev) => applyMarkAllReadLocally(prev, patch.read_at, filterRef.current));
-      setUnreadCount(0);
+      dispatch({
+        type: 'MARK_ALL_READ',
+        readAt: patch.read_at,
+        filter: filterRef.current,
+      });
       return { ok: true, message: 'All notifications marked read.' };
     } catch (err) {
       return { ok: false, message: mapAccountabilityError(err).message };
@@ -335,9 +308,9 @@ export function useNotifications(userId: string | null | undefined, enabled: boo
 
   return {
     status,
-    notifications,
-    recentNotifications,
-    unreadCount,
+    notifications: feedState.notifications,
+    recentNotifications: feedState.recentNotifications,
+    unreadCount: feedState.unreadCount,
     filter,
     setFilter,
     hasMore,

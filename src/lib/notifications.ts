@@ -378,3 +378,170 @@ export async function fetchUnreadNotificationCount(
     };
   }
 }
+
+export interface NotificationFeedState {
+  notifications: NotificationRecord[];
+  recentNotifications: NotificationRecord[];
+  unreadCount: number;
+}
+
+export const INITIAL_NOTIFICATION_FEED_STATE: NotificationFeedState = {
+  notifications: [],
+  recentNotifications: [],
+  unreadCount: 0,
+};
+
+export type NotificationFeedAction =
+  | {
+      type: 'SET_FETCHED';
+      rows: NotificationRecord[];
+      recentRows?: NotificationRecord[];
+      updateRecent: boolean;
+      unreadCount: number;
+      headerLimit: number;
+    }
+  | {
+      type: 'APPEND_PAGE';
+      rows: NotificationRecord[];
+      filter: NotificationFilter;
+    }
+  | {
+      type: 'REALTIME_INSERT';
+      incoming: NotificationRecord;
+      filter: NotificationFilter;
+      headerLimit: number;
+    }
+  | {
+      type: 'REALTIME_UPDATE';
+      updated: NotificationRecord;
+      filter: NotificationFilter;
+      headerLimit: number;
+    }
+  | {
+      type: 'MARK_READ';
+      notificationId: string;
+      readAt: string;
+      filter: NotificationFilter;
+    }
+  | {
+      type: 'MARK_ALL_READ';
+      readAt: string;
+      filter: NotificationFilter;
+    }
+  | {
+      type: 'RESET';
+    };
+
+/**
+ * Pure, atomic reducer for notification history, header recent list, and unreadCount.
+ * Eliminates React 19 deferred updater closure side-effects and double-counting.
+ */
+export function notificationFeedReducer(
+  state: NotificationFeedState,
+  action: NotificationFeedAction
+): NotificationFeedState {
+  switch (action.type) {
+    case 'RESET':
+      return INITIAL_NOTIFICATION_FEED_STATE;
+
+    case 'SET_FETCHED':
+      return {
+        notifications: action.rows,
+        recentNotifications: action.updateRecent
+          ? (action.recentRows ?? action.rows).slice(0, action.headerLimit)
+          : state.recentNotifications,
+        unreadCount: Math.max(0, action.unreadCount),
+      };
+
+    case 'APPEND_PAGE':
+      return {
+        ...state,
+        notifications: mergeNotificationsPage(state.notifications, action.rows, action.filter),
+      };
+
+    case 'REALTIME_INSERT': {
+      const { incoming, filter, headerLimit } = action;
+      if (!incoming || !incoming.id) return state;
+
+      const alreadyKnown =
+        state.recentNotifications.some((row) => row.id === incoming.id) ||
+        state.notifications.some((row) => row.id === incoming.id);
+
+      const recentRes = mergeRealtimeNotificationInsert(state.recentNotifications, incoming, 'all');
+      const historyRes = mergeRealtimeNotificationInsert(state.notifications, incoming, filter);
+      const increment = !alreadyKnown && !incoming.read ? 1 : 0;
+
+      return {
+        recentNotifications: recentRes.rows.slice(0, headerLimit),
+        notifications: historyRes.rows,
+        unreadCount: Math.max(0, state.unreadCount + increment),
+      };
+    }
+
+    case 'REALTIME_UPDATE': {
+      const { updated, filter, headerLimit } = action;
+      if (!updated || !updated.id) return state;
+
+      const prev =
+        state.recentNotifications.find((row) => row.id === updated.id) ??
+        state.notifications.find((row) => row.id === updated.id);
+
+      let delta = 0;
+      if (prev) {
+        if (!prev.read && updated.read) delta = -1;
+        else if (prev.read && !updated.read) delta = 1;
+      }
+
+      const inRecent = state.recentNotifications.some((row) => row.id === updated.id);
+      const nextRecent = inRecent
+        ? applyRealtimeNotificationUpdate(state.recentNotifications, updated, 'all').rows.slice(
+            0,
+            headerLimit
+          )
+        : state.recentNotifications;
+
+      const nextHistory = applyRealtimeNotificationUpdate(
+        state.notifications,
+        updated,
+        filter
+      ).rows;
+
+      return {
+        recentNotifications: nextRecent,
+        notifications: nextHistory,
+        unreadCount: Math.max(0, state.unreadCount + delta),
+      };
+    }
+
+    case 'MARK_READ': {
+      const { notificationId, readAt, filter } = action;
+      const target =
+        state.recentNotifications.find((row) => row.id === notificationId) ??
+        state.notifications.find((row) => row.id === notificationId);
+      const decrement = target && !target.read ? 1 : 0;
+
+      return {
+        recentNotifications: applyMarkReadLocally(
+          state.recentNotifications,
+          notificationId,
+          readAt,
+          'all'
+        ).rows,
+        notifications: applyMarkReadLocally(state.notifications, notificationId, readAt, filter)
+          .rows,
+        unreadCount: Math.max(0, state.unreadCount - decrement),
+      };
+    }
+
+    case 'MARK_ALL_READ':
+      return {
+        recentNotifications: applyMarkAllReadLocally(
+          state.recentNotifications,
+          action.readAt,
+          'all'
+        ),
+        notifications: applyMarkAllReadLocally(state.notifications, action.readAt, action.filter),
+        unreadCount: 0,
+      };
+  }
+}
