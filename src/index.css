@@ -4993,6 +4993,121 @@ td .input:focus {
   }
 }
 
+.presence-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.presence-conn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--grey);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+}
+
+.presence-conn-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--grey);
+}
+
+.presence-conn-pill.is-connected .presence-conn-dot {
+  background: #22c55e;
+}
+
+.presence-conn-pill.is-reconnecting .presence-conn-dot,
+.presence-conn-pill.is-connecting .presence-conn-dot {
+  background: #eab308;
+}
+
+.presence-conn-pill.is-disconnected .presence-conn-dot {
+  background: var(--red);
+}
+
+.presence-avatars {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.presence-avatar-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.presence-status-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid var(--surface);
+}
+
+.presence-status-dot.is-online {
+  background: #22c55e;
+}
+
+.presence-status-dot.is-away {
+  background: #eab308;
+}
+
+.presence-more {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--grey);
+  padding: 0 4px;
+}
+
+.drawer-collaborators {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.drawer-collab-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--grey);
+}
+
+.drawer-collab-list {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.drawer-collab-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px 2px 2px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 11px;
+  color: var(--white);
+}
+
+@media (max-width: 720px) {
+  .presence-conn-label {
+    display: none;
+  }
+}
+
 .admin-confirm-summary {
   display: flex;
   flex-direction: column;

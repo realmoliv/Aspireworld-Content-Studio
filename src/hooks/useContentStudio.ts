@@ -1,10 +1,11 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { uploadAssetFile, deleteAssetFile, getSignedAssetUrl, formatFileSize } from '@/lib/storage';
 import { getChecklistForType, defaultTeamMembers, getTeamMemberAvatar } from '@/constants';
 import type { Database } from '@/lib/database.types';
 import type { TeamMember, Lead, LeadActivity, CommentItem } from '@/types';
 import { getLocalTodayDate, validateNewLeadForm, type NewLeadInput } from '@/lib/leadValidation';
+import { createLatestRequestGuard } from '@/lib/presence';
 import {
   createComment,
   editComment as editCommentService,
@@ -185,6 +186,10 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
   } = options;
 
   const [items, setItems] = useState<Item[]>([]);
+  const itemsRef = useRef<Item[]>(items);
+  itemsRef.current = items;
+  const itemsFetchGuardRef = useRef(createLatestRequestGuard());
+  const commentFetchGuardRef = useRef(createLatestRequestGuard());
   const [leads, setLeads] = useState<Lead[]>([]);
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>(defaultTeamMembers);
   const [mentionCandidates, setMentionCandidates] = useState<MentionCandidate[]>([]);
@@ -200,7 +205,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     try {
       const { data, error: profErr } = await supabase
         .from('profiles')
-        .select('id, full_name, role, avatar_initials, avatar_url')
+        .select('id, full_name, role, avatar_initials, avatar_url, is_active')
         .order('full_name', { ascending: true });
 
       if (profErr) {
@@ -217,6 +222,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         role: p.role || 'editor',
         avatar_initials: p.avatar_initials || '',
         avatar_url: p.avatar_url || getTeamMemberAvatar(p.full_name, defaultTeamMembers).avatarUrl,
+        is_active: p.is_active === true,
       }));
 
       // Combine with default team members so core members (Akshay, Avani, Sanchit) are always present
@@ -252,11 +258,12 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     return res.data;
   }, [enabled]);
 
-  // Fetch all items with relations from Supabase
+  // Fetch all items with relations from Supabase (sequenced to prevent stale overwrites)
   const fetchItems = useCallback(async () => {
     if (!isSupabaseConfigured || !enabled) {
       return;
     }
+    const reqToken = itemsFetchGuardRef.current.next();
     try {
       const [itemsRes, summaryRes] = await Promise.all([
         supabase
@@ -386,8 +393,15 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
       };
       });
 
+      if (!itemsFetchGuardRef.current.isLatest(reqToken)) {
+        return;
+      }
+      setError(null);
       setItems(mapped);
     } catch (e: any) {
+      if (!itemsFetchGuardRef.current.isLatest(reqToken)) {
+        return;
+      }
       console.error('Failed to fetch items:', e);
       setError(e.message);
     }
@@ -504,6 +518,92 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
       cancelled = true;
     };
   }, [userId, enabled, canAccessLeads, fetchItems, fetchTeamMembers, refreshMentionCandidates]);
+
+  // Single deduplicated Realtime sync channel for item updates and live comment threads.
+  // Note: `supabase_realtime` publishes `activity_events` and `item_comments` (not `items` or child tables).
+  const activeSyncCommentItemRef = useRef<string | null>(null);
+  const clearPendingCommentTimerRef = useRef<(() => void) | null>(null);
+  const loadItemCommentsRef = useRef<(itemId: string) => Promise<ServiceResult<CommentItem[]>>>(
+    async () => ({ ok: false, error: 'Not initialized.' })
+  );
+
+  const setActiveCommentItemId = useCallback((itemId: string | null) => {
+    if (activeSyncCommentItemRef.current === itemId) return;
+    activeSyncCommentItemRef.current = itemId;
+    clearPendingCommentTimerRef.current?.();
+    commentFetchGuardRef.current.invalidate();
+  }, []);
+
+  useEffect(() => {
+    if (!enabled || !isSupabaseConfigured || !userId) return;
+
+    let itemsTimer: ReturnType<typeof setTimeout> | null = null;
+    let commentTimer: ReturnType<typeof setTimeout> | null = null;
+    let pendingCommentItemId: string | null = null;
+
+    clearPendingCommentTimerRef.current = () => {
+      pendingCommentItemId = null;
+      if (commentTimer) {
+        clearTimeout(commentTimer);
+        commentTimer = null;
+      }
+    };
+
+    const scheduleItemsRefresh = () => {
+      if (itemsTimer) clearTimeout(itemsTimer);
+      itemsTimer = setTimeout(() => {
+        itemsTimer = null;
+        void fetchItems();
+      }, 500);
+    };
+
+    const scheduleCommentRefresh = (itemId: string) => {
+      pendingCommentItemId = itemId;
+      if (commentTimer) clearTimeout(commentTimer);
+      commentTimer = setTimeout(() => {
+        const target = pendingCommentItemId;
+        pendingCommentItemId = null;
+        commentTimer = null;
+        if (target && activeSyncCommentItemRef.current === target) {
+          void loadItemCommentsRef.current(target);
+        }
+      }, 250);
+    };
+
+    const channel = supabase
+      .channel(`studio:sync:${userId}`)
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'activity_events' },
+        (payload) => {
+          const ev = payload.new as { entity_type?: string; actor_id?: string | null } | undefined;
+          if (!ev) return;
+          if (ev.entity_type === 'item' && ev.actor_id !== userId) {
+            scheduleItemsRefresh();
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'item_comments' },
+        (payload) => {
+          const row = (payload.new || payload.old) as { item_id?: string | null } | undefined;
+          const targetItemId = row?.item_id;
+          if (!targetItemId) return;
+          if (activeSyncCommentItemRef.current === targetItemId) {
+            scheduleCommentRefresh(targetItemId);
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      clearPendingCommentTimerRef.current = null;
+      if (itemsTimer) clearTimeout(itemsTimer);
+      if (commentTimer) clearTimeout(commentTimer);
+      void supabase.removeChannel(channel);
+    };
+  }, [enabled, fetchItems, userId]);
 
   // Mutations
   const updateItem = async (id: string, patch: Partial<Item>): Promise<{ ok: boolean; error?: string }> => {
@@ -834,14 +934,22 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
 
   const loadItemComments = useCallback(
     async (itemId: string): Promise<ServiceResult<CommentItem[]>> => {
+      activeSyncCommentItemRef.current = itemId;
       if (!enabled) {
         return { ok: false, error: 'Studio access is disabled.' };
       }
       if (!isSupabaseConfigured || !userId) {
-        const existing = items.find((i) => i.id === itemId)?.comments ?? [];
+        const existing = itemsRef.current.find((i) => i.id === itemId)?.comments ?? [];
         return { ok: true, data: existing };
       }
+      const reqToken = commentFetchGuardRef.current.next();
       const res = await fetchComments(supabase, { itemId });
+      if (
+        !commentFetchGuardRef.current.isLatest(reqToken) ||
+        activeSyncCommentItemRef.current !== itemId
+      ) {
+        return { ok: false, error: 'Comment refresh superseded.' };
+      }
       if (res.ok) {
         setItems((curr) =>
           curr.map((i) => (i.id === itemId ? { ...i, comments: res.data } : i))
@@ -849,8 +957,10 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
       }
       return res;
     },
-    [enabled, userId, items]
+    [enabled, userId]
   );
+
+  loadItemCommentsRef.current = loadItemComments;
 
   const addComment = async (
     itemId: string,
@@ -1341,6 +1451,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     updateCopy,
     createItem,
     loadItemComments,
+    setActiveCommentItemId,
     addComment,
     editComment,
     deleteComment,

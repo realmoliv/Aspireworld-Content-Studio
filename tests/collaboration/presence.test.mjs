@@ -1,0 +1,206 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import {
+  createLatestRequestGuard,
+  formatWorkspaceLabel,
+  mapRealtimeStatusToConnectionState,
+  normalizePresenceState,
+  sanitizeWorkspaceForPresence,
+  selectItemCollaborators,
+} from '../../src/lib/presence.ts';
+
+const AKSHAY_ID = '11111111-1111-1111-1111-111111111111';
+const AVANI_ID = '22222222-2222-2222-2222-222222222222';
+const SANCHIT_ID = '33333333-3333-3333-3333-333333333333';
+const UNKNOWN_ID = '99999999-9999-9999-9999-999999999999';
+const ITEM_ID = '44444444-4444-4444-4444-444444444444';
+
+const TEAM = [
+  { id: AKSHAY_ID, name: 'Akshay Kumar', role: 'Admin', avatar: 'AK', avatarUrl: '/avatars/Akshay.jpg', is_active: true },
+  { id: AVANI_ID, name: 'Avani Chauhan', role: 'Editor', avatar: 'AC', avatarUrl: '/avatars/avani.jpg', is_active: true },
+  { id: SANCHIT_ID, name: 'Sanchit Razdan', role: 'Reviewer', avatar: 'SR', avatarUrl: '/avatars/Sanchit.jpg', is_active: true },
+];
+
+test('sanitizeWorkspaceForPresence never exposes leads or non-UUID item IDs', () => {
+  assert.deepEqual(sanitizeWorkspaceForPresence('/leads'), { workspace: 'studio', itemId: null });
+  assert.deepEqual(sanitizeWorkspaceForPresence('/leads/123'), { workspace: 'studio', itemId: null });
+  assert.deepEqual(sanitizeWorkspaceForPresence(`/items/${ITEM_ID}`), {
+    workspace: 'calendar',
+    itemId: ITEM_ID,
+  });
+  assert.deepEqual(sanitizeWorkspaceForPresence('/items/not-a-uuid'), {
+    workspace: 'calendar',
+    itemId: null,
+  });
+  assert.deepEqual(sanitizeWorkspaceForPresence('/board'), { workspace: 'board', itemId: null });
+  assert.deepEqual(sanitizeWorkspaceForPresence('/notifications'), {
+    workspace: 'notifications',
+    itemId: null,
+  });
+  assert.equal(formatWorkspaceLabel('my-work'), 'My work');
+});
+
+test('normalizePresenceState ignores unknown/spoofed profiles, merges multi-tab state, and sorts online first', () => {
+  const rawState = {
+    [UNKNOWN_ID]: [
+      {
+        userId: UNKNOWN_ID,
+        name: 'Spoofed Admin',
+        status: 'online',
+        workspace: 'leads',
+        updatedAt: '2026-12-10T12:00:00Z',
+      },
+    ],
+    [AVANI_ID]: [
+      {
+        userId: AVANI_ID,
+        name: 'Tampered Name',
+        status: 'away',
+        workspace: 'board',
+        updatedAt: '2026-12-10T11:55:00Z',
+      },
+      {
+        userId: AVANI_ID,
+        status: 'online',
+        workspace: 'calendar',
+        itemId: ITEM_ID,
+        updatedAt: '2026-12-10T12:00:00Z',
+      },
+    ],
+    [SANCHIT_ID]: [
+      {
+        userId: SANCHIT_ID,
+        status: 'away',
+        workspace: 'leads', // invalid/blocked workspace collapses to studio
+        updatedAt: '2026-12-10T11:50:00Z',
+      },
+    ],
+  };
+
+  const normalized = normalizePresenceState(rawState, TEAM, AKSHAY_ID);
+  assert.equal(normalized.length, 2);
+  // Avani is online and comes before Sanchit (away); name comes from verified TEAM profile
+  assert.equal(normalized[0].userId, AVANI_ID);
+  assert.equal(normalized[0].name, 'Avani Chauhan');
+  assert.equal(normalized[0].status, 'online');
+  assert.equal(normalized[0].itemId, ITEM_ID);
+  assert.equal(normalized[0].isSelf, false);
+
+  assert.equal(normalized[1].userId, SANCHIT_ID);
+  assert.equal(normalized[1].status, 'away');
+  assert.equal(normalized[1].workspace, 'studio');
+});
+
+test('selectItemCollaborators returns only teammates viewing the matching item', () => {
+  const presences = normalizePresenceState(
+    {
+      [AKSHAY_ID]: [{ userId: AKSHAY_ID, status: 'online', workspace: 'calendar', itemId: ITEM_ID }],
+      [AVANI_ID]: [{ userId: AVANI_ID, status: 'online', workspace: 'calendar', itemId: ITEM_ID }],
+      [SANCHIT_ID]: [{ userId: SANCHIT_ID, status: 'online', workspace: 'board', itemId: null }],
+    },
+    TEAM,
+    AKSHAY_ID
+  );
+
+  const collabs = selectItemCollaborators(presences, ITEM_ID);
+  assert.deepEqual(
+    collabs.map((c) => c.userId),
+    [AVANI_ID]
+  );
+  assert.equal(selectItemCollaborators(presences, 'bad-id').length, 0);
+});
+
+test('usePresence and useContentStudio implement untrack/removeChannel cleanup and non-self item sync', () => {
+  const presenceSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/hooks/usePresence.ts'),
+    'utf8'
+  );
+  assert.match(presenceSrc, /channel\.untrack\(\)/);
+  assert.match(presenceSrc, /removeChannel\(channel\)/);
+  assert.match(presenceSrc, /visibilitychange/);
+
+  const studioSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/hooks/useContentStudio.ts'),
+    'utf8'
+  );
+  assert.match(studioSrc, /studio:sync:\$\{userId\}/);
+  assert.match(studioSrc, /ev\.actor_id !== userId/);
+  assert.match(studioSrc, /removeChannel\(channel\)/);
+});
+
+test('Medium-1: normalizePresenceState fails closed for inactive, missing is_active, unknown UUID, and synthetic members', () => {
+  const INACTIVE_ID = '55555555-5555-5555-5555-555555555555';
+  const MISSING_ACTIVE_ID = '66666666-6666-6666-6666-666666666666';
+  const SYNTHETIC_ID = 'akshay';
+
+  const mixedTeam = [
+    { id: AKSHAY_ID, full_name: 'Akshay Kumar', role: 'admin', avatar_initials: 'AK', is_active: true },
+    { id: INACTIVE_ID, full_name: 'Inactive User', role: 'editor', avatar_initials: 'IU', is_active: false },
+    { id: MISSING_ACTIVE_ID, full_name: 'Unknown Active Flag', role: 'editor', avatar_initials: 'UA' },
+    { id: SYNTHETIC_ID, full_name: 'Synthetic Demo', role: 'admin', avatar_initials: 'SD', is_active: true },
+  ];
+
+  const rawState = {
+    [AKSHAY_ID]: [{ userId: AKSHAY_ID, status: 'online', workspace: 'calendar', updatedAt: '2026-12-10T12:00:00Z' }],
+    [INACTIVE_ID]: [{ userId: INACTIVE_ID, status: 'online', workspace: 'calendar', updatedAt: '2026-12-10T12:00:00Z' }],
+    [MISSING_ACTIVE_ID]: [{ userId: MISSING_ACTIVE_ID, status: 'online', workspace: 'calendar', updatedAt: '2026-12-10T12:00:00Z' }],
+    [UNKNOWN_ID]: [{ userId: UNKNOWN_ID, status: 'online', workspace: 'calendar', updatedAt: '2026-12-10T12:00:00Z' }],
+    [SYNTHETIC_ID]: [{ userId: SYNTHETIC_ID, status: 'online', workspace: 'calendar', updatedAt: '2026-12-10T12:00:00Z' }],
+  };
+
+  const normalized = normalizePresenceState(rawState, mixedTeam, AKSHAY_ID);
+  assert.deepEqual(
+    normalized.map((p) => p.userId),
+    [AKSHAY_ID]
+  );
+});
+
+test('Medium-2/3: createLatestRequestGuard discards stale overlapping responses and supports drawer close invalidation', () => {
+  const guard = createLatestRequestGuard();
+  const reqA = guard.next();
+  const reqB = guard.next();
+  assert.equal(guard.isLatest(reqA), false);
+  assert.equal(guard.isLatest(reqB), true);
+
+  // Closing/switching drawer invalidates in-flight request B
+  guard.invalidate();
+  assert.equal(guard.isLatest(reqB), false);
+});
+
+test('Medium-2/3/4: useContentStudio and App.tsx wire drawer comment sync lifecycle, fetchItems sequencing, and stable loadItemComments', () => {
+  const studioSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/hooks/useContentStudio.ts'),
+    'utf8'
+  );
+  const appSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/App.tsx'),
+    'utf8'
+  );
+
+  // Medium-1: is_active selected and mapped in fetchTeamMembers
+  assert.match(studioSrc, /is_active/);
+  assert.match(studioSrc, /is_active:\s*p\.is_active === true/);
+
+  // Medium-2: active comment item synced from App.tsx on open/switch/close + timer cleared + latest guard
+  assert.match(appSrc, /studio\.setActiveCommentItemId\(selected\?\.id \?\? null\)/);
+  assert.match(studioSrc, /clearPendingCommentTimerRef\.current\?\.\(\)/);
+  assert.match(studioSrc, /commentFetchGuardRef\.current\.invalidate\(\)/);
+
+  // Medium-3: fetchItems uses request guard and clears error on successful retry
+  assert.match(studioSrc, /itemsFetchGuardRef\.current\.next\(\)/);
+  assert.match(studioSrc, /setError\(null\);\s*setItems\(mapped\)/);
+
+  // Medium-4: loadItemComments uses itemsRef instead of items in dependency array
+  assert.match(studioSrc, /itemsRef\.current\.find/);
+  assert.match(studioSrc, /\[enabled,\s*userId\]/);
+});
+
+test('Low-2: mapRealtimeStatusToConnectionState maps SUBSCRIBED, CHANNEL_ERROR, TIMED_OUT, and CLOSED accurately', () => {
+  assert.equal(mapRealtimeStatusToConnectionState('SUBSCRIBED'), 'connected');
+  assert.equal(mapRealtimeStatusToConnectionState('CHANNEL_ERROR'), 'reconnecting');
+  assert.equal(mapRealtimeStatusToConnectionState('TIMED_OUT'), 'reconnecting');
+  assert.equal(mapRealtimeStatusToConnectionState('CLOSED'), 'disconnected');
+});
