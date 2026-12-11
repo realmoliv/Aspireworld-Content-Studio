@@ -5,7 +5,7 @@ import { getChecklistForType, defaultTeamMembers, getTeamMemberAvatar } from '@/
 import type { Database } from '@/lib/database.types';
 import type { TeamMember, Lead, LeadActivity, CommentItem } from '@/types';
 import { getLocalTodayDate, validateNewLeadForm, type NewLeadInput } from '@/lib/leadValidation';
-import { createLatestRequestGuard } from '@/lib/presence';
+import { createLatestRequestGuard, createRealtimeReconnectHandler } from '@/lib/presence';
 import {
   createComment,
   editComment as editCommentService,
@@ -570,6 +570,23 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
       }, 250);
     };
 
+    const reconnect = createRealtimeReconnectHandler(() => {
+      if (itemsTimer) {
+        clearTimeout(itemsTimer);
+        itemsTimer = null;
+      }
+      void fetchItems();
+      const openItemId = activeSyncCommentItemRef.current;
+      if (openItemId) {
+        if (commentTimer) {
+          clearTimeout(commentTimer);
+          commentTimer = null;
+        }
+        pendingCommentItemId = null;
+        void loadItemCommentsRef.current(openItemId);
+      }
+    });
+
     const channel = supabase
       .channel(`studio:sync:${userId}`)
       .on(
@@ -595,9 +612,12 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
           }
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        reconnect.handleStatus(status);
+      });
 
     return () => {
+      reconnect.dispose();
       clearPendingCommentTimerRef.current = null;
       if (itemsTimer) clearTimeout(itemsTimer);
       if (commentTimer) clearTimeout(commentTimer);

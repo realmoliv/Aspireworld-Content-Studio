@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import {
   createLatestRequestGuard,
+  createRealtimeReconnectHandler,
   formatPresenceContext,
   formatWorkspaceLabel,
   mapRealtimeStatusToConnectionState,
@@ -290,4 +291,44 @@ test('G6.4.10: formatPresenceContext and PresenceBar contract handle valid/inval
   assert.match(barSrc, /event\.key === 'Escape'/);
   assert.match(barSrc, /mousedown/);
   assert.match(barSrc, /TEAM PRESENCE/);
+});
+
+test('G6.5.2: createRealtimeReconnectHandler handles initial SUBSCRIBED, CHANNEL_ERROR, TIMED_OUT, CLOSED, repeated callbacks, and dispose', () => {
+  let recoveries = 0;
+  const handler = createRealtimeReconnectHandler(() => {
+    recoveries += 1;
+  });
+
+  // 1. Initial SUBSCRIBED does not trigger recovery
+  assert.equal(handler.handleStatus('SUBSCRIBED'), false);
+  assert.equal(recoveries, 0);
+
+  // 2. CHANNEL_ERROR -> SUBSCRIBED triggers recovery once
+  assert.equal(handler.handleStatus('CHANNEL_ERROR'), false);
+  assert.equal(handler.hasPendingDisconnect(), true);
+  assert.equal(handler.handleStatus('SUBSCRIBED'), true);
+  assert.equal(recoveries, 1);
+  assert.equal(handler.hasPendingDisconnect(), false);
+
+  // 5. Repeated SUBSCRIBED does not trigger duplicate recovery
+  assert.equal(handler.handleStatus('SUBSCRIBED'), false);
+  assert.equal(recoveries, 1);
+
+  // 3 & 6. Multiple unhealthy statuses (TIMED_OUT + CHANNEL_ERROR) before SUBSCRIBED trigger once
+  handler.handleStatus('TIMED_OUT');
+  handler.handleStatus('CHANNEL_ERROR');
+  assert.equal(handler.handleStatus('SUBSCRIBED'), true);
+  assert.equal(recoveries, 2);
+
+  // 4. CLOSED -> SUBSCRIBED triggers recovery once
+  handler.handleStatus('CLOSED');
+  assert.equal(handler.handleStatus('SUBSCRIBED'), true);
+  assert.equal(recoveries, 3);
+
+  // 7 & 8. dispose() prevents late callbacks after unmount or user/viewer change
+  handler.handleStatus('TIMED_OUT');
+  handler.dispose();
+  assert.equal(handler.hasPendingDisconnect(), false);
+  assert.equal(handler.handleStatus('SUBSCRIBED'), false);
+  assert.equal(recoveries, 3);
 });

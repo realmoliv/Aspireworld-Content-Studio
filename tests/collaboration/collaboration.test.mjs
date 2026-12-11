@@ -5,6 +5,7 @@ import {
   buildKeysetCursorFilter,
   filterActivityEventsForViewer,
   mergeActivityPage,
+  mergeRecoveredActivityHead,
   prependRealtimeActivityEvent,
   resolveEffectiveTeammateId,
   selectMyWorkBuckets,
@@ -212,4 +213,25 @@ test('sliceBucketItems handles empty, under-cap, exact-cap, and over-cap lists',
   const sliced = sliceBucketItems(fifteen, 12);
   assert.equal(sliced.visible.length, 12);
   assert.equal(sliced.overflowCount, 3);
+});
+
+test('G6.5.2: mergeRecoveredActivityHead deduplicates overlapping pages, preserves created_at DESC id DESC order, and enforces reviewer privacy', () => {
+  const existing = [
+    { id: 'e2', event_type: 'status_changed', entity_type: 'item', entity_id: 'i2', actor_id: 'u1', actor_name: 'Akshay', summary: 'Updated item 2', dedup_key: 'k2', created_at: '2026-12-11T09:00:00Z' },
+    { id: 'e1', event_type: 'item_created', entity_type: 'item', entity_id: 'i1', actor_id: 'u1', actor_name: 'Akshay', summary: 'Created item 1 (page 2)', dedup_key: 'k1', created_at: '2026-12-11T08:00:00Z' },
+  ];
+
+  const incomingFromReconnect = [
+    { id: 'e4', event_type: 'lead_created', entity_type: 'lead', entity_id: 'l1', actor_id: 'u1', actor_name: 'Akshay', summary: 'Sensitive lead', dedup_key: 'k4', created_at: '2026-12-11T10:05:00Z' },
+    { id: 'e3', event_type: 'comment_added', entity_type: 'comment', entity_id: 'c1', actor_id: 'u2', actor_name: 'Avani', summary: 'Missed comment', dedup_key: 'k3', created_at: '2026-12-11T10:00:00Z' },
+    { id: 'e2-dup', event_type: 'status_changed', entity_type: 'item', entity_id: 'i2', actor_id: 'u1', actor_name: 'Akshay', summary: 'Updated item 2', dedup_key: 'k2', created_at: '2026-12-11T09:00:00Z' },
+  ];
+
+  const filters = { actorId: 'ALL', eventType: 'ALL', entityType: 'ALL' };
+  const mergedForReviewer = mergeRecoveredActivityHead(existing, incomingFromReconnect, true, filters, 20);
+  // Reviewer excludes lead event e4, deduplicates k2, prepends missed comment e3, and retains page-2 event e1
+  assert.deepEqual(mergedForReviewer.map((e) => e.id), ['e3', 'e2', 'e1']);
+
+  const mergedForAdmin = mergeRecoveredActivityHead(existing, incomingFromReconnect, false, filters, 20);
+  assert.deepEqual(mergedForAdmin.map((e) => e.id), ['e4', 'e3', 'e2', 'e1']);
 });

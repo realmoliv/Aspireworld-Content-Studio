@@ -297,3 +297,37 @@ export function formatPresenceContext(member: TeammatePresence): string | null {
   }
   return formatWorkspaceLabel(member.workspace);
 }
+
+/**
+ * Tracks Realtime channel disconnect/reconnect transitions so recovery runs
+ * once when returning to SUBSCRIBED after CHANNEL_ERROR, TIMED_OUT, or CLOSED,
+ * never on initial SUBSCRIBED and never after dispose().
+ */
+export function createRealtimeReconnectHandler(onRecover: () => void) {
+  let sawDisconnect = false;
+  let disposed = false;
+
+  return {
+    handleStatus(status: string): boolean {
+      if (disposed) return false;
+      if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+        sawDisconnect = true;
+        return false;
+      }
+      if (status === 'SUBSCRIBED') {
+        if (!sawDisconnect) return false;
+        sawDisconnect = false;
+        onRecover();
+        return true;
+      }
+      return false;
+    },
+    dispose(): void {
+      disposed = true;
+      sawDisconnect = false;
+    },
+    hasPendingDisconnect(): boolean {
+      return sawDisconnect;
+    },
+  };
+}
