@@ -30,6 +30,7 @@ import {
   type SelectedMention,
   type ServiceResult,
 } from '@/lib/comments';
+import type { TeammatePresence } from '@/lib/presence';
 
 function parseCarouselSlides(onScreen: string): string[] {
   if (!onScreen || !onScreen.trim()) return [''];
@@ -84,6 +85,7 @@ interface DetailDrawerProps {
   onRefreshComments?: () => Promise<ServiceResult<CommentItem[]>>;
   mentionCandidates?: MentionCandidate[];
   mentionCandidatesError?: string | null;
+  activeCollaborators?: TeammatePresence[];
   onDelete?: () => void;
   viewerRole?: {
     isDemoMode: boolean;
@@ -135,6 +137,7 @@ export function DetailDrawer({
   onRefreshComments,
   mentionCandidates = [],
   mentionCandidatesError = null,
+  activeCollaborators = [],
   onDelete,
   viewerRole,
   accountability,
@@ -379,6 +382,23 @@ export function DetailDrawer({
             <span>
               {item.date} · {item.time}
             </span>
+            {activeCollaborators.length > 0 && (
+              <div className="drawer-collaborators" aria-label="Teammates viewing this item">
+                <span className="drawer-collab-label">VIEWING NOW</span>
+                <div className="drawer-collab-list">
+                  {activeCollaborators.map((c) => (
+                    <span
+                      key={c.userId}
+                      className="drawer-collab-chip"
+                      title={`${c.name} (${c.status})`}
+                    >
+                      <Avatar src={c.avatarUrl} initials={c.initials} name={c.name} />
+                      <span>{c.name.split(' ')[0]}</span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
           <button className="close" onClick={onClose} aria-label="Close detail">
             ×

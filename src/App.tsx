@@ -20,7 +20,9 @@ import { usePerformanceData } from '@/hooks/usePerformanceData';
 import { useAccountability } from '@/hooks/useAccountability';
 import { useNotifications } from '@/hooks/useNotifications';
 import { useActivityFeed } from '@/hooks/useActivityFeed';
+import { usePresence } from '@/hooks/usePresence';
 import { resolveNotificationTarget } from '@/lib/notifications';
+import { selectItemCollaborators } from '@/lib/presence';
 import type { NotificationRecord } from '@/lib/accountability';
 import { makeItem, pillars, getUserDesignation, getTeamMemberAvatar } from '@/constants';
 import { getLocalTodayDate } from '@/lib/leadValidation';
@@ -80,6 +82,12 @@ function ContentStudioApp() {
     performanceViewerAuth.isReviewer,
     canAccessStudio
   );
+  const presence = usePresence({
+    userId: user?.id ?? null,
+    enabled: canAccessStudio,
+    pathname: location.pathname,
+    teamMembers: studio.teamMembers,
+  });
 
   const [localItems, setLocalItems] = useState<Item[]>(() => {
     if (isSupabaseConfigured) return [];
@@ -431,6 +439,11 @@ function ContentStudioApp() {
   const activeId = routeItemId || selectedId;
   const selected = items.find((i) => i.id === activeId) || null;
 
+  // Keep active comment sync item aligned with open/switched/closed DetailDrawer
+  useEffect(() => {
+    studio.setActiveCommentItemId(selected?.id ?? null);
+  }, [selected?.id, studio.setActiveCommentItemId]);
+
   // Auto-align calendar month when an item is deep-linked
   useEffect(() => {
     if (selected && selected.date) {
@@ -627,6 +640,10 @@ function ContentStudioApp() {
       theme={theme}
       onToggleTheme={toggleTheme}
       canAccessLeads={canAccessLeads}
+      presence={{
+        teammates: presence.teammates,
+        connectionState: presence.connectionState,
+      }}
       notifications={{
         items: notificationsState.recentNotifications,
         unreadCount: notificationsState.unreadCount,
@@ -1044,6 +1061,7 @@ function ContentStudioApp() {
           }}
           mentionCandidates={studio.mentionCandidates}
           mentionCandidatesError={studio.mentionCandidatesError}
+          activeCollaborators={selectItemCollaborators(presence.teammates, selected.id)}
           onRefreshComments={
             isConnected ? () => studio.loadItemComments(selected.id) : undefined
           }

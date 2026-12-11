@@ -2,9 +2,11 @@ import React, { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Button, Avatar } from '@/components/ui';
 import { ThemeToggle } from '@/components/ThemeToggle';
+import { PresenceBar } from '@/components/PresenceBar';
 import type { Theme } from '@/hooks/useTheme';
 import type { NotificationRecord } from '@/lib/accountability';
 import { formatNotificationEventLabel } from '@/lib/notifications';
+import type { RealtimeConnectionState, TeammatePresence } from '@/lib/presence';
 
 interface AppLayoutProps {
   children: React.ReactNode;
@@ -18,6 +20,10 @@ interface AppLayoutProps {
   theme?: Theme;
   onToggleTheme?: () => void;
   canAccessLeads?: boolean;
+  presence?: {
+    teammates: TeammatePresence[];
+    connectionState: RealtimeConnectionState;
+  };
   notifications?: {
     items: NotificationRecord[];
     unreadCount: number;
@@ -41,6 +47,7 @@ export function AppLayout({
   theme,
   onToggleTheme,
   canAccessLeads = false,
+  presence,
   notifications,
 }: AppLayoutProps) {
   const navigate = useNavigate();
@@ -222,6 +229,12 @@ export function AppLayout({
             <strong>Aspire World / Social</strong>
           </div>
           <div className="top-actions">
+            {presence && (
+              <PresenceBar
+                teammates={presence.teammates}
+                connectionState={presence.connectionState}
+              />
+            )}
             {onToggleTheme && theme && (
               <ThemeToggle theme={theme} onToggle={onToggleTheme} />
             )}
