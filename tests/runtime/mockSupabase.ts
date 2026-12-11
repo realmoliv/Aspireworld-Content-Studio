@@ -103,10 +103,13 @@ export type MockFromHandler = (
     selectOpts?: unknown;
     eqs: Array<[string, unknown]>;
     ins: Array<[string, unknown[]]>;
+    containsList: Array<[string, unknown[]]>;
     ors: string[];
     orders: Array<{ col: string; ascending?: boolean }>;
     limitCount?: number;
     updatePatch?: unknown;
+    insertPayload?: unknown;
+    isSingle?: boolean;
   }
 ) => Promise<MockQueryResult> | MockQueryResult;
 
@@ -137,6 +140,7 @@ export function createMockSupabase(options?: {
       const state: Parameters<MockFromHandler>[1] = {
         eqs: [],
         ins: [],
+        containsList: [],
         ors: [],
         orders: [],
       };
@@ -150,12 +154,24 @@ export function createMockSupabase(options?: {
           state.updatePatch = patch;
           return builder;
         },
+        insert(payload: unknown) {
+          state.insertPayload = payload;
+          return builder;
+        },
         eq(col: string, val: unknown) {
           state.eqs.push([col, val]);
           return builder;
         },
         in(col: string, vals: unknown[]) {
           state.ins.push([col, vals]);
+          return builder;
+        },
+        contains(col: string, vals: unknown[]) {
+          state.containsList.push([col, vals]);
+          return builder;
+        },
+        single() {
+          state.isSingle = true;
           return builder;
         },
         or(expr: string) {

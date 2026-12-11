@@ -5228,6 +5228,113 @@ td .input:focus {
   color: #eab308;
 }
 
+.change-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.change-event-card {
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.change-event-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--white);
+}
+
+.change-event-summary {
+  margin: 0;
+  font-size: 12px;
+  color: var(--grey);
+}
+
+.change-event-diff {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.change-val-old {
+  color: var(--grey);
+  text-decoration: line-through;
+}
+
+.change-val-new {
+  color: var(--white);
+}
+
+.change-event-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 2px;
+}
+
+.change-ack-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  color: var(--grey);
+}
+
+.change-ack-badge.is-acked {
+  color: #22c55e;
+  border-color: #22c55e;
+}
+
+.change-unack-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.change-unack-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  flex-wrap: wrap;
+}
+
+.change-unack-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--white);
+}
+
+.change-unack-meta span {
+  color: var(--grey);
+}
+
+.change-unack-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .drawer-collaborators {
   margin-top: 8px;
   display: flex;

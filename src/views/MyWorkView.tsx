@@ -12,6 +12,12 @@ import {
   type ActivityEventRecord,
 } from '@/lib/collaboration';
 import type { UseActivityFeedResult } from '@/hooks/useActivityFeed';
+import {
+  formatChangeFieldLabel,
+  type ChangeAcknowledgementRecord,
+  type ChangeEventRecord,
+  type ChangeServiceResult,
+} from '@/lib/changeTracking';
 
 interface MyWorkViewProps {
   items: Item[];
@@ -22,6 +28,13 @@ interface MyWorkViewProps {
   isReviewer: boolean;
   activityFeed: UseActivityFeedResult;
   onOpenItem: (id: string) => void;
+  changeTracking?: {
+    unacknowledgedEvents: ChangeEventRecord[];
+    acknowledgingId: string | null;
+    error?: string | null;
+    onAcknowledge: (changeEventId: string) => Promise<ChangeServiceResult<ChangeAcknowledgementRecord>>;
+  };
+  onToast?: (msg: string) => void;
 }
 
 const EVENT_TYPE_OPTIONS = [
@@ -43,6 +56,8 @@ export function MyWorkView({
   isReviewer,
   activityFeed,
   onOpenItem,
+  changeTracking,
+  onToast,
 }: MyWorkViewProps) {
   const [selectedTeammateId, setSelectedTeammateId] = useState<string>('');
 
@@ -129,6 +144,54 @@ export function MyWorkView({
         title="MY WORK & TEAM ACTIVITY"
         action={<Pill>{items.length} TOTAL ITEMS</Pill>}
       />
+
+      {/* G6.5 Unacknowledged Changes */}
+      {changeTracking && (changeTracking.unacknowledgedEvents.length > 0 || changeTracking.error) && (
+        <section className="perf-section" aria-label="Unacknowledged changes">
+          <div className="g4-panel g6-card">
+            <div className="g4-panel-head">
+              <div>
+                <span className="eyebrow">CHANGE TRACKING</span>
+                <h3>UNACKNOWLEDGED CHANGES</h3>
+              </div>
+              <Pill>{changeTracking.unacknowledgedEvents.length}</Pill>
+            </div>
+            {changeTracking.error && (
+              <p className="comment-error-banner" role="alert">
+                {changeTracking.error}
+              </p>
+            )}
+            <div className="change-unack-list">
+              {changeTracking.unacknowledgedEvents.slice(0, 8).map((ev) => (
+                <div key={ev.id} className="change-unack-row">
+                  <div className="change-unack-meta">
+                    <strong>{formatChangeFieldLabel(ev.field_name)}</strong>
+                    <span>{ev.summary}</span>
+                  </div>
+                  <div className="change-unack-actions">
+                    {ev.entity_type === 'item' && (
+                      <Button variant="secondary" onClick={() => onOpenItem(ev.entity_id)}>
+                        OPEN
+                      </Button>
+                    )}
+                    <Button
+                      variant="primary"
+                      disabled={changeTracking.acknowledgingId === ev.id}
+                      onClick={async () => {
+                        const res = await changeTracking.onAcknowledge(ev.id);
+                        if (!res.ok) onToast?.(res.error);
+                        else onToast?.('Change acknowledged.');
+                      }}
+                    >
+                      {changeTracking.acknowledgingId === ev.id ? 'SAVING...' : 'ACKNOWLEDGE'}
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* G6.1 My Work Buckets */}
       <section className="perf-section" aria-label="My Work">
