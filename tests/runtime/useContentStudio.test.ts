@@ -223,8 +223,9 @@ describe('useContentStudio Realtime synchronization (mounted React 19 hook)', ()
     expect(result.current.items[0].title).toBe('Fresh Title');
   });
 
-  it('G6.5.4: targets valid item events, coalesces repeated events, preserves other items, and avoids full-list refetches', async () => {
+  it('G6.5.4: targets valid item events, coalesces repeated events, preserves untouched items, and maps comments/mentions/accountability', async () => {
     const ITEM_2 = '44444444-4444-4444-4444-444444444444';
+    const ITEM_3 = '55555555-5555-5555-5555-555555555555';
     let fullListCount = 0;
     const targetedCounts: Record<string, number> = {};
 
@@ -240,6 +241,24 @@ describe('useContentStudio Realtime synchronization (mounted React 19 hook)', ()
                 {
                   ...makeDbItem(targetId, `Targeted ${targetId}`),
                   item_checklist: [{ id: 'chk-1', label: 'Edit', done: true, sort_order: 0 }],
+                  item_comments:
+                    targetId === ITEM_1
+                      ? [
+                          {
+                            id: 'c-targeted-1',
+                            item_id: ITEM_1,
+                            lead_id: null,
+                            author_id: USER_2,
+                            author_name: 'Avani',
+                            body: 'Targeted @Avani comment',
+                            created_at: '2026-12-11T04:00:00Z',
+                            updated_at: '2026-12-11T04:00:00Z',
+                            deleted_at: null,
+                            deleted_by: null,
+                            comment_mentions: [{ mentioned_id: USER_2 }],
+                          },
+                        ]
+                      : [],
                 },
               ],
               error: null,
@@ -247,7 +266,11 @@ describe('useContentStudio Realtime synchronization (mounted React 19 hook)', ()
           }
           fullListCount += 1;
           return {
-            data: [makeDbItem(ITEM_1, 'Initial 1'), makeDbItem(ITEM_2, 'Initial 2')],
+            data: [
+              makeDbItem(ITEM_1, 'Initial 1'),
+              makeDbItem(ITEM_2, 'Initial 2'),
+              makeDbItem(ITEM_3, 'Untouched 3'),
+            ],
             error: null,
           };
         }
@@ -268,7 +291,7 @@ describe('useContentStudio Realtime synchronization (mounted React 19 hook)', ()
     vi.useFakeTimers();
     const syncChannel = mockClient.channels.find((c) => c.name === `studio:sync:${USER_1}`)!;
 
-    // Repeated events for ITEM_1 within 500ms + one event for ITEM_2
+    // Repeated events for ITEM_1 within 500ms + one event for ITEM_2 (ITEM_3 untouched)
     act(() => {
       syncChannel.emitPostgres('activity_events', 'INSERT', {
         new: { entity_type: 'item', entity_id: ITEM_1, actor_id: USER_2 },
@@ -292,10 +315,14 @@ describe('useContentStudio Realtime synchronization (mounted React 19 hook)', ()
 
     const updated1 = result.current.items.find((i) => i.id === ITEM_1)!;
     const updated2 = result.current.items.find((i) => i.id === ITEM_2)!;
+    const untouched3 = result.current.items.find((i) => i.id === ITEM_3)!;
     expect(updated1.title).toBe(`Targeted ${ITEM_1}`);
     expect(updated1.checklist[0].done).toBe(true);
     expect(updated1.isOverdue).toBe(true);
+    expect(updated1.comments[0].text).toBe('Targeted @Avani comment');
+    expect(updated1.comments[0].mentions[0].mentionedId).toBe(USER_2);
     expect(updated2.title).toBe(`Targeted ${ITEM_2}`);
+    expect(untouched3.title).toBe('Untouched 3');
   });
 
   it('G6.5.4: removes deleted/RLS-hidden items on empty targeted result and falls back to full refresh on invalid ID or error', async () => {
@@ -371,6 +398,17 @@ describe('useContentStudio Realtime synchronization (mounted React 19 hook)', ()
       await vi.advanceTimersByTimeAsync(500);
     });
     expect(fullListCount).toBe(3);
+
+    // 4. Missing (null) entity_id -> falls back to full fetchItems()
+    act(() => {
+      syncChannel.emitPostgres('activity_events', 'INSERT', {
+        new: { entity_type: 'item', entity_id: null, actor_id: USER_2 },
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(fullListCount).toBe(4);
   });
 
   it('G6.5.4: prevents stale targeted responses from overwriting newer targeted or full fetches', async () => {
@@ -427,5 +465,169 @@ describe('useContentStudio Realtime synchronization (mounted React 19 hook)', ()
       await Promise.resolve();
     });
     expect(result.current.items[0].title).toBe('Full v2');
+  });
+
+  it('G6.5.4: prevents older targeted response from overwriting newer targeted response for same item', async () => {
+    let resolveSlowTargeted: ((val: any) => void) | null = null;
+    let targetedCall = 0;
+
+    mockClient = createMockSupabase({
+      fromHandler: async (table, state) => {
+        if (table === 'items') {
+          const idEq = state.eqs.find(([col]) => col === 'id');
+          if (idEq) {
+            targetedCall += 1;
+            if (targetedCall === 1) {
+              return new Promise((resolve) => {
+                resolveSlowTargeted = resolve;
+              });
+            }
+            return { data: [makeDbItem(ITEM_1, 'Newer Targeted')], error: null };
+          }
+          return { data: [makeDbItem(ITEM_1, 'Initial')], error: null };
+        }
+        return { data: [], error: null };
+      },
+    });
+
+    const { result } = renderHook(() => useContentStudio(USER_1, { enabled: true }));
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+
+    vi.useFakeTimers();
+    const syncChannel = mockClient.channels.find((c) => c.name === `studio:sync:${USER_1}`)!;
+
+    // Start slow targeted #1
+    act(() => {
+      syncChannel.emitPostgres('activity_events', 'INSERT', {
+        new: { entity_type: 'item', entity_id: ITEM_1, actor_id: USER_2 },
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(resolveSlowTargeted).toBeTypeOf('function');
+
+    // Start fast targeted #2 for same ITEM_1
+    act(() => {
+      syncChannel.emitPostgres('activity_events', 'INSERT', {
+        new: { entity_type: 'item', entity_id: ITEM_1, actor_id: USER_2 },
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(result.current.items[0].title).toBe('Newer Targeted');
+
+    // Now resolve slow targeted #1 — must NOT overwrite 'Newer Targeted'
+    await act(async () => {
+      resolveSlowTargeted?.({ data: [makeDbItem(ITEM_1, 'Stale Targeted')], error: null });
+      await Promise.resolve();
+    });
+    expect(result.current.items[0].title).toBe('Newer Targeted');
+  });
+
+  it('G6.5.4: cancels pending per-item timers on unmount, isolates in-flight targeted fetch on user switch, and syncs open-item comments live', async () => {
+    let targetedCount = 0;
+    let resolveInFlightTargeted: ((val: any) => void) | null = null;
+    let commentsFetchCount = 0;
+
+    mockClient = createMockSupabase({
+      fromHandler: async (table, state) => {
+        if (table === 'items') {
+          const idEq = state.eqs.find(([col]) => col === 'id');
+          if (idEq) {
+            targetedCount += 1;
+            if (targetedCount === 1) {
+              return new Promise((resolve) => {
+                resolveInFlightTargeted = resolve;
+              });
+            }
+            return { data: [makeDbItem(ITEM_1, 'Targeted After Switch')], error: null };
+          }
+          return { data: [makeDbItem(ITEM_1, 'Initial')], error: null };
+        }
+        if (table === 'item_comments') {
+          commentsFetchCount += 1;
+          return {
+            data: [
+              {
+                id: 'c-live-1',
+                item_id: ITEM_1,
+                lead_id: null,
+                author_id: USER_2,
+                author_name: 'Avani',
+                body: 'Live comment sync',
+                created_at: '2026-12-11T05:00:00Z',
+                updated_at: '2026-12-11T05:00:00Z',
+                deleted_at: null,
+                deleted_by: null,
+                comment_mentions: [],
+              },
+            ],
+            error: null,
+          };
+        }
+        return { data: [], error: null };
+      },
+    });
+
+    const { result, rerender, unmount } = renderHook(
+      ({ uid }) => useContentStudio(uid, { enabled: true, canComment: true }),
+      { initialProps: { uid: USER_1 } }
+    );
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+
+    vi.useFakeTimers();
+    const sync1 = mockClient.channels.find((c) => c.name === `studio:sync:${USER_1}`)!;
+
+    // 1. Open-item live item_comments Realtime refresh (250ms debounce)
+    act(() => {
+      result.current.setActiveCommentItemId(ITEM_1);
+      sync1.emitPostgres('item_comments', 'INSERT', { new: { item_id: ITEM_1 } });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(commentsFetchCount).toBe(1);
+    expect(result.current.items[0].comments[0].text).toBe('Live comment sync');
+
+    // 2. Start in-flight targeted fetch for USER_1, then switch to USER_2 before it resolves
+    act(() => {
+      sync1.emitPostgres('activity_events', 'INSERT', {
+        new: { entity_type: 'item', entity_id: ITEM_1, actor_id: USER_2 },
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(resolveInFlightTargeted).toBeTypeOf('function');
+
+    vi.useRealTimers();
+    rerender({ uid: USER_2 });
+    await waitFor(() =>
+      expect(mockClient.channels.some((c) => c.name === `studio:sync:${USER_2}`)).toBe(true)
+    );
+
+    // Resolve old USER_1 in-flight targeted fetch — must NOT mutate USER_2's items
+    await act(async () => {
+      resolveInFlightTargeted?.({ data: [makeDbItem(ITEM_1, 'Old User Stale')], error: null });
+      await Promise.resolve();
+    });
+    expect(result.current.items[0].title).toBe('Initial');
+
+    // 3. Queue a pending per-item timer on USER_2, then unmount before 500ms -> timer cancelled
+    vi.useFakeTimers();
+    const sync2 = mockClient.channels.find((c) => c.name === `studio:sync:${USER_2}`)!;
+    const countBeforeUnmount = targetedCount;
+    act(() => {
+      sync2.emitPostgres('activity_events', 'INSERT', {
+        new: { entity_type: 'item', entity_id: ITEM_1, actor_id: USER_1 },
+      });
+    });
+    unmount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(targetedCount).toBe(countBeforeUnmount);
   });
 });
