@@ -31,6 +31,16 @@ import {
   type ServiceResult,
 } from '@/lib/comments';
 import type { TeammatePresence } from '@/lib/presence';
+import {
+  canUserAcknowledgeChangeEvent,
+  formatChangeFieldLabel,
+  formatChangeValue,
+  isChangeEventAcknowledgedByUser,
+  isChangeEventUnacknowledgedForUser,
+  type ChangeAcknowledgementRecord,
+  type ChangeEventRecord,
+  type ChangeServiceResult,
+} from '@/lib/changeTracking';
 
 function parseCarouselSlides(onScreen: string): string[] {
   if (!onScreen || !onScreen.trim()) return [''];
@@ -112,6 +122,14 @@ interface DetailDrawerProps {
       reason: string;
     }) => Promise<AccountabilityActionResult>;
   };
+  changeTracking?: {
+    events: ChangeEventRecord[];
+    acknowledgements: ChangeAcknowledgementRecord[];
+    loading: boolean;
+    acknowledgingId: string | null;
+    error: string | null;
+    onAcknowledge: (changeEventId: string) => Promise<ChangeServiceResult<ChangeAcknowledgementRecord>>;
+  };
 }
 
 export function DetailDrawer({
@@ -141,9 +159,10 @@ export function DetailDrawer({
   onDelete,
   viewerRole,
   accountability,
+  changeTracking,
 }: DetailDrawerProps) {
   const effectiveCanDelete = canDelete ?? isAdmin;
-  const [tab, setTab] = useState<'brief' | 'copy' | 'shots' | 'assets' | 'review' | 'delays'>('brief');
+  const [tab, setTab] = useState<'brief' | 'copy' | 'shots' | 'assets' | 'review' | 'delays' | 'changes'>('brief');
   const [comment, setComment] = useState('');
   const [createSelectedMentions, setCreateSelectedMentions] = useState<SelectedMention[]>([]);
   const [commentSubmitting, setCommentSubmitting] = useState(false);
@@ -424,9 +443,19 @@ export function DetailDrawer({
         </div>
 
         <nav className="tabs">
-          {(['brief', 'copy', 'shots', 'assets', 'review', 'delays'] as const).map((x) => {
+          {(['brief', 'copy', 'shots', 'assets', 'review', 'delays', 'changes'] as const).map((x) => {
             const delayCount = item.delayEventCount ?? 0;
             const showDelayBadge = x === 'delays' && (item.isOverdue || delayCount > 0);
+            const unackChangeCount =
+              x === 'changes' && changeTracking
+                ? changeTracking.events.filter((ev) =>
+                    isChangeEventUnacknowledgedForUser(
+                      ev,
+                      changeTracking.acknowledgements,
+                      viewerRole?.userId
+                    )
+                  ).length
+                : 0;
             return (
               <button
                 key={x}
@@ -435,6 +464,7 @@ export function DetailDrawer({
               >
                 {x.toUpperCase()}
                 {showDelayBadge ? ` (${delayCount || '!'})` : ''}
+                {unackChangeCount > 0 ? ` (${unackChangeCount})` : ''}
               </button>
             );
           })}
@@ -1473,6 +1503,94 @@ export function DetailDrawer({
               </div>
             );
           })()}
+
+          {tab === 'changes' && (
+            <div className="change-history-list">
+              <div className="comments-header">
+                <span className="eyebrow">CHANGE HISTORY &amp; ACKNOWLEDGEMENTS</span>
+              </div>
+              <p className="muted" style={{ margin: 0, fontSize: '12px' }}>
+                Tracks status, assignee, priority, post date, creative brief (10-min autosave coalesced), and due date. Acknowledgements are one-way per member.
+              </p>
+
+              {changeTracking?.error && (
+                <p className="comment-error-banner" role="alert">
+                  {changeTracking.error}
+                </p>
+              )}
+
+              {changeTracking?.loading && changeTracking.events.length === 0 ? (
+                <p className="muted">Loading change history…</p>
+              ) : !changeTracking || changeTracking.events.length === 0 ? (
+                <p className="muted">No tracked changes recorded for this item yet.</p>
+              ) : (
+                changeTracking.events.map((ev) => {
+                  const uid = viewerRole?.userId ?? null;
+                  const ackedByMe = isChangeEventAcknowledgedByUser(
+                    ev.id,
+                    changeTracking.acknowledgements,
+                    uid
+                  );
+                  const canAck = canUserAcknowledgeChangeEvent(ev, uid);
+                  const needsMyAck = isChangeEventUnacknowledgedForUser(
+                    ev,
+                    changeTracking.acknowledgements,
+                    uid
+                  );
+                  const formattedOld = formatChangeValue(ev.field_name, ev.old_value, teamMembers);
+                  const formattedNew = formatChangeValue(ev.field_name, ev.new_value, teamMembers);
+
+                  return (
+                    <div key={ev.id} className="change-event-card">
+                      <div className="change-event-head">
+                        <div>
+                          <strong>{formatChangeFieldLabel(ev.field_name)}</strong>
+                          <span className="muted"> · {ev.actor_name}</span>
+                        </div>
+                        <span className="muted">
+                          {new Date(ev.created_at).toLocaleString([], {
+                            month: 'short',
+                            day: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      </div>
+                      <p className="change-event-summary">{ev.summary}</p>
+                      {(ev.old_value !== null || ev.new_value !== null) && (
+                        <div className="change-event-diff">
+                          <span className="change-val-old">{formattedOld}</span>
+                          <span aria-hidden="true">→</span>
+                          <span className="change-val-new">{formattedNew}</span>
+                        </div>
+                      )}
+                      <div className="change-event-foot">
+                        {ackedByMe ? (
+                          <span className="change-ack-badge is-acked">Acknowledged</span>
+                        ) : needsMyAck && canAck ? (
+                          <Button
+                            variant="secondary"
+                            disabled={changeTracking.acknowledgingId === ev.id}
+                            onClick={async () => {
+                              const res = await changeTracking.onAcknowledge(ev.id);
+                              if (!res.ok) setToast(res.error);
+                              else setToast('Change acknowledged.');
+                            }}
+                          >
+                            {changeTracking.acknowledgingId === ev.id
+                              ? 'ACKNOWLEDGING...'
+                              : 'ACKNOWLEDGE'}
+                          </Button>
+                        ) : (
+                          <span className="change-ack-badge">Recorded</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
         </div>
       </aside>
     </div>

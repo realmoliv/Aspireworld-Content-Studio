@@ -21,6 +21,7 @@ import { useAccountability } from '@/hooks/useAccountability';
 import { useNotifications } from '@/hooks/useNotifications';
 import { useActivityFeed } from '@/hooks/useActivityFeed';
 import { usePresence } from '@/hooks/usePresence';
+import { useChangeTracking } from '@/hooks/useChangeTracking';
 import { resolveNotificationTarget } from '@/lib/notifications';
 import { selectItemCollaborators } from '@/lib/presence';
 import type { NotificationRecord } from '@/lib/accountability';
@@ -438,6 +439,12 @@ function ContentStudioApp() {
 
   const activeId = routeItemId || selectedId;
   const selected = items.find((i) => i.id === activeId) || null;
+  const changeTracking = useChangeTracking({
+    userId: user?.id ?? null,
+    enabled: canAccessStudio && !isDemoMode,
+    canAccessLeads,
+    activeItemId: selected?.id ?? null,
+  });
 
   // Keep active comment sync item aligned with open/switched/closed DetailDrawer
   useEffect(() => {
@@ -762,6 +769,13 @@ function ContentStudioApp() {
                 isReviewer={performanceViewerAuth.isReviewer}
                 activityFeed={activityFeed}
                 onOpenItem={handleOpenItem}
+                changeTracking={{
+                  unacknowledgedEvents: changeTracking.unacknowledgedEvents,
+                  acknowledgingId: changeTracking.acknowledgingId,
+                  error: changeTracking.error,
+                  onAcknowledge: changeTracking.acknowledge,
+                }}
+                onToast={setToast}
               />
             ) : (
               <Navigate to="/calendar" replace />
@@ -1062,6 +1076,14 @@ function ContentStudioApp() {
           mentionCandidates={studio.mentionCandidates}
           mentionCandidatesError={studio.mentionCandidatesError}
           activeCollaborators={selectItemCollaborators(presence.teammates, selected.id)}
+          changeTracking={{
+            events: changeTracking.itemEvents,
+            acknowledgements: changeTracking.acknowledgements,
+            loading: changeTracking.loadingItemChanges,
+            acknowledgingId: changeTracking.acknowledgingId,
+            error: changeTracking.error,
+            onAcknowledge: changeTracking.acknowledge,
+          }}
           onRefreshComments={
             isConnected ? () => studio.loadItemComments(selected.id) : undefined
           }
