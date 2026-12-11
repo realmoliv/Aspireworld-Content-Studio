@@ -214,4 +214,82 @@ describe('useNotifications (mounted React 19 hook)', () => {
     unmount();
     expect(mockClient.channels[1].removed).toBe(true);
   });
+
+  it('guards in-flight markAsRead and markAllRead across user switches without mutating new user state', async () => {
+    let resolveMarkRead!: (val: any) => void;
+    let resolveMarkAll!: (val: any) => void;
+
+    const user1Row = makeRow('u1-n1', { user_id: USER_1, read: false });
+    const user2Row = makeRow('u2-n1', { user_id: USER_2, read: false });
+
+    mockClient = createMockSupabase({
+      fromHandler: async (_table, state) => {
+        if (state.updatePatch) {
+          const isMarkAll = state.eqs.some(([col, val]) => col === 'read' && val === false);
+          return new Promise((resolve) => {
+            if (isMarkAll) resolveMarkAll = resolve;
+            else resolveMarkRead = resolve;
+          });
+        }
+        const targetUid = state.eqs.find(([col]) => col === 'user_id')?.[1];
+        if ((state.selectOpts as any)?.head) {
+          return { count: 1, error: null };
+        }
+        return {
+          data: [targetUid === USER_2 ? user2Row : user1Row],
+          error: null,
+        };
+      },
+    });
+
+    const { result, rerender } = renderHook(
+      ({ uid }) => useNotifications(uid, true),
+      { initialProps: { uid: USER_1 } }
+    );
+
+    await waitFor(() => expect(result.current.notifications[0]?.id).toBe('u1-n1'));
+    expect(result.current.unreadCount).toBe(1);
+
+    // 1. User 1 starts markAsRead, switches to User 2 before it resolves
+    let markReadPromise: Promise<{ ok: boolean; message?: string }>;
+    act(() => {
+      markReadPromise = result.current.markAsRead('u1-n1');
+    });
+    await waitFor(() => expect(resolveMarkRead).toBeTypeOf('function'));
+
+    rerender({ uid: USER_2 });
+    await waitFor(() => expect(result.current.notifications[0]?.id).toBe('u2-n1'));
+    expect(result.current.unreadCount).toBe(1);
+
+    // Resolve User 1's markAsRead — must NOT decrement or mutate User 2's state
+    await act(async () => {
+      resolveMarkRead({ data: null, error: null });
+      const res = await markReadPromise!;
+      expect(res.ok).toBe(false);
+    });
+    expect(result.current.notifications[0]?.id).toBe('u2-n1');
+    expect(result.current.notifications[0]?.read).toBe(false);
+    expect(result.current.unreadCount).toBe(1);
+
+    // 2. User 2 starts markAllRead, switches back to User 1 before it resolves
+    let markAllPromise: Promise<{ ok: boolean; message?: string }>;
+    act(() => {
+      markAllPromise = result.current.markAllRead();
+    });
+    await waitFor(() => expect(resolveMarkAll).toBeTypeOf('function'));
+
+    rerender({ uid: USER_1 });
+    await waitFor(() => expect(result.current.notifications[0]?.id).toBe('u1-n1'));
+    expect(result.current.unreadCount).toBe(1);
+
+    // Resolve User 2's markAllRead — must NOT clear User 1's unreadCount or notifications
+    await act(async () => {
+      resolveMarkAll({ data: null, error: null });
+      const res = await markAllPromise!;
+      expect(res.ok).toBe(false);
+    });
+    expect(result.current.notifications[0]?.id).toBe('u1-n1');
+    expect(result.current.notifications[0]?.read).toBe(false);
+    expect(result.current.unreadCount).toBe(1);
+  });
 });

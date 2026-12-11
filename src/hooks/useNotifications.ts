@@ -55,6 +55,16 @@ export function useNotifications(userId: string | null | undefined, enabled: boo
   const filterRef = useRef<NotificationFilter>(filter);
   filterRef.current = filter;
   const sequencerRef = useRef(createNotificationRequestSequencer());
+  const mountedRef = useRef(true);
+  const userIdRef = useRef(userId);
+  userIdRef.current = userId;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const fetchNotifications = useCallback(
     async (requestedFilter: NotificationFilter = filterRef.current) => {
@@ -251,12 +261,16 @@ export function useNotifications(userId: string | null | undefined, enabled: boo
       }
 
       if (!userId) return { ok: false, message: 'Sign in required.' };
+      const startUserId = userId;
       try {
         const { error } = await supabase
           .from('notifications')
           .update(patch)
           .eq('id', notificationId)
-          .eq('user_id', userId);
+          .eq('user_id', startUserId);
+        if (!mountedRef.current || userIdRef.current !== startUserId) {
+          return { ok: false, message: 'Session changed.' };
+        }
         if (error) {
           return { ok: false, message: mapAccountabilityError(error).message };
         }
@@ -268,6 +282,9 @@ export function useNotifications(userId: string | null | undefined, enabled: boo
         });
         return { ok: true };
       } catch (err) {
+        if (!mountedRef.current || userIdRef.current !== startUserId) {
+          return { ok: false, message: 'Session changed.' };
+        }
         return { ok: false, message: mapAccountabilityError(err).message };
       }
     },
@@ -286,12 +303,16 @@ export function useNotifications(userId: string | null | undefined, enabled: boo
     }
 
     if (!userId) return { ok: false, message: 'Sign in required.' };
+    const startUserId = userId;
     try {
       const { error } = await supabase
         .from('notifications')
         .update(patch)
-        .eq('user_id', userId)
+        .eq('user_id', startUserId)
         .eq('read', false);
+      if (!mountedRef.current || userIdRef.current !== startUserId) {
+        return { ok: false, message: 'Session changed.' };
+      }
       if (error) {
         return { ok: false, message: mapAccountabilityError(error).message };
       }
@@ -302,6 +323,9 @@ export function useNotifications(userId: string | null | undefined, enabled: boo
       });
       return { ok: true, message: 'All notifications marked read.' };
     } catch (err) {
+      if (!mountedRef.current || userIdRef.current !== startUserId) {
+        return { ok: false, message: 'Session changed.' };
+      }
       return { ok: false, message: mapAccountabilityError(err).message };
     }
   }, [userId]);
