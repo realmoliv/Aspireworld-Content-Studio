@@ -378,6 +378,28 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     return res.data;
   }, [enabled]);
 
+  const BASE_ITEMS_SELECT = `
+    *,
+    assignee:profiles!items_assignee_id_fkey(full_name),
+    item_references(*),
+    item_shots(*),
+    item_assets(*),
+    item_checklist(*),
+    item_comments(
+      id,
+      item_id,
+      lead_id,
+      author_id,
+      author_name,
+      body,
+      created_at,
+      updated_at,
+      deleted_at,
+      deleted_by,
+      author:profiles!item_comments_author_id_fkey(full_name),
+      comment_mentions(mentioned_id)
+    )
+  `;
   const ITEMS_SELECT = `
     *,
     assignee:profiles!items_assignee_id_fkey(full_name),
@@ -405,6 +427,21 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
       comment_mentions(mentioned_id)
     )
   `;
+  const isMissingOptionalRelationError = (err: any): boolean => {
+    if (!err) return false;
+    const code = String(err.code || '');
+    const msg = String(err.message || '').toLowerCase();
+    return (
+      code === 'PGRST200' ||
+      code === '42P01' ||
+      msg.includes('relationship') ||
+      msg.includes('item_tasks') ||
+      msg.includes('item_schedule_history') ||
+      msg.includes('item_url_history') ||
+      msg.includes('case_studies') ||
+      msg.includes('item_metric_snapshots')
+    );
+  };
   const ACCOUNTABILITY_SUMMARY_SELECT =
     'item_id, is_overdue, is_excused, delay_event_count, revision_count, needs_delay_explanation, latest_delay_reason';
 
@@ -589,7 +626,16 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
           .select(ACCOUNTABILITY_SUMMARY_SELECT),
       ]);
 
-      const { data: rawItems, error: itemsErr } = itemsRes;
+      let rawItems: any[] | null = itemsRes.data as any[] | null;
+      let itemsErr: any = itemsRes.error;
+      if (itemsErr && isMissingOptionalRelationError(itemsErr)) {
+        const fallbackRes = await supabase
+          .from('items')
+          .select(BASE_ITEMS_SELECT)
+          .order('post_date', { ascending: true });
+        rawItems = fallbackRes.data as any[] | null;
+        itemsErr = fallbackRes.error;
+      }
       if (itemsErr) {
         if (itemsErr.code === 'PGRST205' || itemsErr.message?.includes('schema cache')) {
           setDbTablesMissing(true);
@@ -650,12 +696,19 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
 
         if (!isCurrent()) return;
 
-        if (itemRes.error) {
+        let resolvedItemRes: any = itemRes;
+        if (resolvedItemRes.error && isMissingOptionalRelationError(resolvedItemRes.error)) {
+          resolvedItemRes = await supabase.from('items').select(BASE_ITEMS_SELECT).eq('id', itemId);
+        }
+
+        if (!isCurrent()) return;
+
+        if (resolvedItemRes.error) {
           void fetchItems();
           return;
         }
 
-        const rows = Array.isArray(itemRes.data) ? itemRes.data : [];
+        const rows = Array.isArray(resolvedItemRes.data) ? resolvedItemRes.data : [];
         if (rows.length === 0) {
           // Item deleted or no longer visible under RLS: do not retain stale inaccessible state
           setItems((curr) => removeItemById(curr, itemId));

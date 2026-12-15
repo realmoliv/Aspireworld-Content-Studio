@@ -630,4 +630,38 @@ describe('useContentStudio Realtime synchronization (mounted React 19 hook)', ()
     });
     expect(targetedCount).toBe(countBeforeUnmount);
   });
+
+  it('falls back to BASE_ITEMS_SELECT when Phase 2-4 child relations are not yet migrated (PGRST200)', async () => {
+    let selectCalls = 0;
+    mockClient = createMockSupabase({
+      fromHandler: async (table, state) => {
+        if (table === 'items') {
+          selectCalls += 1;
+          if ((state.selectCols || '').includes('item_tasks')) {
+            return {
+              data: null,
+              error: {
+                code: 'PGRST200',
+                message: "Could not find a relationship between 'items' and 'item_tasks' in the schema cache",
+              },
+            };
+          }
+          return {
+            data: [makeDbItem(ITEM_1, 'Pre-Migration Item')],
+            error: null,
+          };
+        }
+        return { data: [], error: null };
+      },
+    });
+
+    const { result } = renderHook(() => useContentStudio(USER_1, { enabled: true }));
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+
+    expect(selectCalls).toBe(2);
+    expect(result.current.dbTablesMissing).toBe(false);
+    expect(result.current.error).toBeNull();
+    expect(result.current.items).toHaveLength(1);
+    expect(result.current.items[0].title).toBe('Pre-Migration Item');
+  });
 });

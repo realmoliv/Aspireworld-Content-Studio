@@ -36,7 +36,7 @@ CREATE POLICY "item_url_history_insert_editor"
   ON public.item_url_history FOR INSERT
   TO authenticated
   WITH CHECK (
-    public.is_admin_or_editor()
+    public.is_member() AND public.user_role() IN ('admin', 'editor')
     AND (actor_id IS NULL OR actor_id = auth.uid())
   );
 
@@ -66,17 +66,17 @@ DROP POLICY IF EXISTS "case_studies_insert_editor" ON public.case_studies;
 CREATE POLICY "case_studies_insert_editor"
   ON public.case_studies FOR INSERT
   TO authenticated
-  WITH CHECK (public.is_admin_or_editor());
+  WITH CHECK (public.is_member() AND public.user_role() IN ('admin', 'editor'));
 
 DROP POLICY IF EXISTS "case_studies_update_editor" ON public.case_studies;
 CREATE POLICY "case_studies_update_editor"
   ON public.case_studies FOR UPDATE
   TO authenticated
-  USING (public.is_admin_or_editor())
-  WITH CHECK (public.is_admin_or_editor());
+  USING (public.is_member() AND public.user_role() IN ('admin', 'editor'))
+  WITH CHECK (public.is_member() AND public.user_role() IN ('admin', 'editor'));
 
 DROP POLICY IF EXISTS "case_studies_delete_admin" ON public.case_studies;
 CREATE POLICY "case_studies_delete_admin"
   ON public.case_studies FOR DELETE
   TO authenticated
-  USING (public.is_admin());
+  USING (public.is_member() AND public.user_role() = 'admin');

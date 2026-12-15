@@ -29,20 +29,20 @@ DROP POLICY IF EXISTS "content_types_insert_admin" ON public.content_types;
 CREATE POLICY "content_types_insert_admin"
   ON public.content_types FOR INSERT
   TO authenticated
-  WITH CHECK (public.is_admin());
+  WITH CHECK (public.is_member() AND public.user_role() = 'admin');
 
 DROP POLICY IF EXISTS "content_types_update_admin" ON public.content_types;
 CREATE POLICY "content_types_update_admin"
   ON public.content_types FOR UPDATE
   TO authenticated
-  USING (public.is_admin())
-  WITH CHECK (public.is_admin());
+  USING (public.is_member() AND public.user_role() = 'admin')
+  WITH CHECK (public.is_member() AND public.user_role() = 'admin');
 
 DROP POLICY IF EXISTS "content_types_delete_admin" ON public.content_types;
 CREATE POLICY "content_types_delete_admin"
   ON public.content_types FOR DELETE
   TO authenticated
-  USING (public.is_admin());
+  USING (public.is_member() AND public.user_role() = 'admin');
 
 INSERT INTO public.content_types (slug, label, requires_published_url, sort_order)
 VALUES
@@ -160,7 +160,7 @@ CREATE POLICY "item_schedule_history_insert_member"
   ON public.item_schedule_history FOR INSERT
   TO authenticated
   WITH CHECK (
-    public.is_admin_or_editor()
+    public.is_member() AND public.user_role() IN ('admin', 'editor')
     AND (actor_id IS NULL OR actor_id = auth.uid())
   );
 
@@ -193,17 +193,17 @@ DROP POLICY IF EXISTS "item_tasks_insert_editor" ON public.item_tasks;
 CREATE POLICY "item_tasks_insert_editor"
   ON public.item_tasks FOR INSERT
   TO authenticated
-  WITH CHECK (public.is_admin_or_editor());
+  WITH CHECK (public.is_member() AND public.user_role() IN ('admin', 'editor'));
 
 DROP POLICY IF EXISTS "item_tasks_update_editor" ON public.item_tasks;
 CREATE POLICY "item_tasks_update_editor"
   ON public.item_tasks FOR UPDATE
   TO authenticated
-  USING (public.is_admin_or_editor())
-  WITH CHECK (public.is_admin_or_editor());
+  USING (public.is_member() AND public.user_role() IN ('admin', 'editor'))
+  WITH CHECK (public.is_member() AND public.user_role() IN ('admin', 'editor'));
 
 DROP POLICY IF EXISTS "item_tasks_delete_editor" ON public.item_tasks;
 CREATE POLICY "item_tasks_delete_editor"
   ON public.item_tasks FOR DELETE
   TO authenticated
-  USING (public.is_admin_or_editor());
+  USING (public.is_member() AND public.user_role() IN ('admin', 'editor'));

@@ -49,6 +49,6 @@ CREATE POLICY "item_metric_snapshots_insert_editor"
   ON public.item_metric_snapshots FOR INSERT
   TO authenticated
   WITH CHECK (
-    public.is_admin_or_editor()
+    public.is_member() AND public.user_role() IN ('admin', 'editor')
     AND (captured_by IS NULL OR captured_by = auth.uid())
   );
