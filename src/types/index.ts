@@ -51,6 +51,30 @@ export type ScheduleHistoryEntry = {
   createdAt: string;
 };
 
+export type UrlHistoryEntry = {
+  id: string;
+  itemId: string;
+  publishedUrl: string;
+  reason?: string | null;
+  actorId?: string | null;
+  createdAt: string;
+};
+
+export type CaseStudyStatus = 'draft' | 'published';
+
+export type CaseStudy = {
+  id: string;
+  sourceItemId: string;
+  challenge: string;
+  execution: string;
+  outcomeSummary: string;
+  status: CaseStudyStatus;
+  createdBy?: string | null;
+  updatedBy?: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type Copywriting = {
   onScreen: string;
   caption: string;
@@ -169,6 +193,11 @@ export type Item = {
   publishingFailureReason?: string | null;
   tasks?: ItemTask[];
   scheduleHistory?: ScheduleHistoryEntry[];
+  actualPublishedAt?: string | null;
+  confirmedBy?: string | null;
+  publishedUrl?: string | null;
+  urlHistory?: UrlHistoryEntry[];
+  caseStudy?: CaseStudy | null;
 };
 
 export type LeadStatus =

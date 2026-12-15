@@ -76,6 +76,9 @@ export interface Database {
           scheduling_method: 'meta_business_suite' | 'external_scheduler' | 'manual' | 'studio_api' | null;
           publisher_id: string | null;
           publishing_failure_reason: string | null;
+          actual_published_at: string | null;
+          confirmed_by: string | null;
+          published_url: string | null;
         };
         Insert: {
           id?: string;
@@ -106,6 +109,9 @@ export interface Database {
           scheduling_method?: 'meta_business_suite' | 'external_scheduler' | 'manual' | 'studio_api' | null;
           publisher_id?: string | null;
           publishing_failure_reason?: string | null;
+          actual_published_at?: string | null;
+          confirmed_by?: string | null;
+          published_url?: string | null;
         };
         Update: {
           id?: string;
@@ -136,6 +142,9 @@ export interface Database {
           scheduling_method?: 'meta_business_suite' | 'external_scheduler' | 'manual' | 'studio_api' | null;
           publisher_id?: string | null;
           publishing_failure_reason?: string | null;
+          actual_published_at?: string | null;
+          confirmed_by?: string | null;
+          published_url?: string | null;
         };
         Relationships: [
           {
@@ -254,6 +263,72 @@ export interface Database {
           updated_by?: string | null;
           updated_at?: string;
           created_at?: string;
+        };
+        Relationships: [];
+      };
+      item_url_history: {
+        Row: {
+          id: string;
+          item_id: string;
+          published_url: string;
+          reason: string | null;
+          actor_id: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          item_id: string;
+          published_url: string;
+          reason?: string | null;
+          actor_id?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          item_id?: string;
+          published_url?: string;
+          reason?: string | null;
+          actor_id?: string | null;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      case_studies: {
+        Row: {
+          id: string;
+          source_item_id: string;
+          challenge: string;
+          execution: string;
+          outcome_summary: string;
+          status: 'draft' | 'published';
+          created_by: string | null;
+          updated_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          source_item_id: string;
+          challenge?: string;
+          execution?: string;
+          outcome_summary?: string;
+          status?: 'draft' | 'published';
+          created_by?: string | null;
+          updated_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          source_item_id?: string;
+          challenge?: string;
+          execution?: string;
+          outcome_summary?: string;
+          status?: 'draft' | 'published';
+          created_by?: string | null;
+          updated_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
         };
         Relationships: [];
       };

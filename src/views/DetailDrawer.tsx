@@ -1,13 +1,15 @@
 import { useState, useEffect, useRef } from 'react';
-import type { Item, ContentType, Pillar, TeamMember, CommentItem, ReferenceItem, ItemTaskStatus, SchedulingMethod } from '@/types';
+import type { Item, ContentType, Pillar, TeamMember, CommentItem, ReferenceItem, ItemTaskStatus, SchedulingMethod, CaseStudyStatus } from '@/types';
 import {
   COMMON_TIMEZONES,
   SCHEDULING_METHODS,
   canTransitionItemToReviewOrApproved,
+  doesContentTypeRequirePublishedUrl,
   formatScheduledDateTime,
   isAwaitingPublicationConfirmation,
   localDateTimeInZoneToUtcIso,
   utcIsoToLocalDateTimeInZone,
+  validatePublishedUrl,
 } from '@/lib/publishing';
 import { Button, Field, Input, Textarea, Select, Pill, Avatar } from '@/components/ui';
 import { AssetUploadManager } from '@/components/AssetUploadManager';
@@ -107,6 +109,18 @@ interface DetailDrawerProps {
     reason?: string;
   }) => Promise<void>;
   onReportPublishingFailure?: (reason: string) => Promise<void>;
+  onConfirmPublication?: (input: {
+    actualPublishedAt: string;
+    publishedUrl?: string;
+    reason?: string;
+  }) => Promise<void>;
+  onUpdatePublishedUrl?: (input: { publishedUrl: string; reason: string }) => Promise<void>;
+  onUpsertCaseStudy?: (input: {
+    challenge: string;
+    execution: string;
+    outcomeSummary: string;
+    status: CaseStudyStatus;
+  }) => Promise<void>;
   onAddComment?: (
     text: string,
     selectedMentions?: SelectedMention[]
@@ -181,6 +195,9 @@ export function DetailDrawer({
   onDeleteTask,
   onScheduleItem,
   onReportPublishingFailure,
+  onConfirmPublication,
+  onUpdatePublishedUrl,
+  onUpsertCaseStudy,
   onAddComment,
   onEditComment,
   onDeleteComment,
@@ -322,6 +339,25 @@ export function DetailDrawer({
   const [schedBusy, setSchedBusy] = useState(false);
   const [schedError, setSchedError] = useState<string | null>(null);
 
+  // Phase 3: Publication Confirmation, URL Correction & Case Study local state
+  const [showPublishConfirm, setShowPublishConfirm] = useState(false);
+  const [confirmPubDate, setConfirmPubDate] = useState(initialLocalSched.date);
+  const [confirmPubTime, setConfirmPubTime] = useState(initialLocalSched.time || '18:30');
+  const [confirmPubUrl, setConfirmPubUrl] = useState(item.publishedUrl || '');
+  const [confirmPubError, setConfirmPubError] = useState<string | null>(null);
+  const [confirmPubBusy, setConfirmPubBusy] = useState(false);
+
+  const [editUrlOpen, setEditUrlOpen] = useState(false);
+  const [nextPublishedUrl, setNextPublishedUrl] = useState(item.publishedUrl || '');
+  const [urlCorrectionReason, setUrlCorrectionReason] = useState('');
+  const [urlError, setUrlError] = useState<string | null>(null);
+
+  const [csChallenge, setCsChallenge] = useState(item.caseStudy?.challenge || '');
+  const [csExecution, setCsExecution] = useState(item.caseStudy?.execution || '');
+  const [csOutcome, setCsOutcome] = useState(item.caseStudy?.outcomeSummary || '');
+  const [csStatus, setCsStatus] = useState<CaseStudyStatus>(item.caseStudy?.status || 'draft');
+  const [csBusy, setCsBusy] = useState(false);
+
   useEffect(() => {
     const tz = item.scheduledTimezone || 'Asia/Kolkata';
     const local = item.scheduledAt
@@ -337,7 +373,20 @@ export function DetailDrawer({
     setSchedError(null);
     setTaskOverrideChecked(false);
     setTaskOverrideReason('');
-  }, [item.id, item.scheduledAt, item.scheduledTimezone, item.schedulingMethod, item.publisherId]);
+    setShowPublishConfirm(false);
+    setConfirmPubDate(local.date);
+    setConfirmPubTime(local.time || '18:30');
+    setConfirmPubUrl(item.publishedUrl || '');
+    setConfirmPubError(null);
+    setEditUrlOpen(false);
+    setNextPublishedUrl(item.publishedUrl || '');
+    setUrlCorrectionReason('');
+    setUrlError(null);
+    setCsChallenge(item.caseStudy?.challenge || '');
+    setCsExecution(item.caseStudy?.execution || '');
+    setCsOutcome(item.caseStudy?.outcomeSummary || '');
+    setCsStatus(item.caseStudy?.status || 'draft');
+  }, [item.id, item.scheduledAt, item.scheduledTimezone, item.schedulingMethod, item.publisherId, item.publishedUrl, item.caseStudy]);
 
   const taskReadiness = canTransitionItemToReviewOrApproved(item.tasks || [], {
     isAdminOverride: Boolean(isAdmin && taskOverrideChecked),
@@ -1124,7 +1173,282 @@ export function DetailDrawer({
                     </div>
                   </div>
                 )}
+
+                {/* Phase 3: Confirm Publication */}
+                {canWrite && onConfirmPublication && item.status === 'Scheduled' && (
+                  <div style={{ marginTop: '12px', paddingTop: '10px', borderTop: '1px solid var(--line)' }}>
+                    {!showPublishConfirm ? (
+                      <Button
+                        type="button"
+                        variant="primary"
+                        onClick={() => {
+                          setConfirmPubError(null);
+                          setShowPublishConfirm(true);
+                        }}
+                      >
+                        CONFIRM PUBLICATION
+                      </Button>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '10px', background: 'var(--surface-2)', border: '1px solid var(--line)', borderRadius: '4px' }}>
+                        <span className="eyebrow">CONFIRM PUBLICATION TO POSTED</span>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px' }}>
+                          <Field label="ACTUAL PUBLISH DATE">
+                            <Input type="date" value={confirmPubDate} disabled={confirmPubBusy} onChange={(e) => setConfirmPubDate(e.target.value)} />
+                          </Field>
+                          <Field label="ACTUAL PUBLISH TIME">
+                            <Input type="time" value={confirmPubTime} disabled={confirmPubBusy} onChange={(e) => setConfirmPubTime(e.target.value)} />
+                          </Field>
+                        </div>
+                        <Field
+                          label={
+                            doesContentTypeRequirePublishedUrl(item.type)
+                              ? 'PUBLISHED URL (REQUIRED)'
+                              : 'PUBLISHED URL (OPTIONAL FOR STORY)'
+                          }
+                        >
+                          <Input
+                            type="url"
+                            placeholder="https://www.instagram.com/reel/..."
+                            value={confirmPubUrl}
+                            disabled={confirmPubBusy}
+                            onChange={(e) => setConfirmPubUrl(e.target.value)}
+                          />
+                        </Field>
+                        {confirmPubError && (
+                          <div style={{ color: 'var(--red)', fontSize: '0.78rem' }}>{confirmPubError}</div>
+                        )}
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                          <Button
+                            type="button"
+                            variant="primary"
+                            disabled={confirmPubBusy || !confirmPubDate || !confirmPubTime}
+                            onClick={async () => {
+                              setConfirmPubError(null);
+                              const urlReq = doesContentTypeRequirePublishedUrl(item.type);
+                              const urlCheck = validatePublishedUrl(confirmPubUrl, { required: urlReq });
+                              if (!urlCheck.ok) {
+                                setConfirmPubError(urlCheck.error);
+                                return;
+                              }
+                              const utcIso = localDateTimeInZoneToUtcIso(
+                                confirmPubDate,
+                                confirmPubTime,
+                                item.scheduledTimezone || 'Asia/Kolkata'
+                              );
+                              if (!utcIso) {
+                                setConfirmPubError('Enter a valid publish date and time.');
+                                return;
+                              }
+                              setConfirmPubBusy(true);
+                              try {
+                                await onConfirmPublication({
+                                  actualPublishedAt: utcIso,
+                                  publishedUrl: urlCheck.url || undefined,
+                                });
+                                setShowPublishConfirm(false);
+                                setToast('Publication confirmed.');
+                              } catch (err: any) {
+                                setConfirmPubError(err?.message || 'Unable to confirm publication.');
+                              } finally {
+                                setConfirmPubBusy(false);
+                              }
+                            }}
+                          >
+                            {confirmPubBusy ? 'CONFIRMING...' : 'MARK AS POSTED'}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            disabled={confirmPubBusy}
+                            onClick={() => setShowPublishConfirm(false)}
+                          >
+                            CANCEL
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Phase 3: Published URL, Correction & History */}
+                {item.status === 'Posted' && (
+                  <div style={{ marginTop: '12px', paddingTop: '10px', borderTop: '1px solid var(--line)' }}>
+                    <span className="eyebrow">PUBLISHED RECORD</span>
+                    {item.actualPublishedAt && (
+                      <p className="muted" style={{ fontSize: '0.8rem', margin: '4px 0' }}>
+                        Published at: <strong>{formatScheduledDateTime(item.actualPublishedAt, item.scheduledTimezone || 'Asia/Kolkata')}</strong>
+                      </p>
+                    )}
+                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', marginTop: '4px' }}>
+                      {item.publishedUrl ? (
+                        <a
+                          href={item.publishedUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{ fontSize: '0.8rem', color: 'var(--red)', textDecoration: 'underline', wordBreak: 'break-all' }}
+                        >
+                          {item.publishedUrl} ↗
+                        </a>
+                      ) : (
+                        <span className="muted" style={{ fontSize: '0.8rem' }}>No external published URL attached</span>
+                      )}
+                      {canWrite && onUpdatePublishedUrl && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          onClick={() => {
+                            setUrlError(null);
+                            setEditUrlOpen((v) => !v);
+                          }}
+                        >
+                          {editUrlOpen ? 'CLOSE URL EDIT' : 'CORRECT URL'}
+                        </Button>
+                      )}
+                    </div>
+
+                    {editUrlOpen && onUpdatePublishedUrl && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '8px' }}>
+                        <Input
+                          type="url"
+                          placeholder="https://www.instagram.com/reel/..."
+                          value={nextPublishedUrl}
+                          onChange={(e) => setNextPublishedUrl(e.target.value)}
+                        />
+                        <Input
+                          placeholder="Reason for URL correction (min 3 chars)..."
+                          value={urlCorrectionReason}
+                          onChange={(e) => setUrlCorrectionReason(e.target.value)}
+                        />
+                        {urlError && <div style={{ color: 'var(--red)', fontSize: '0.78rem' }}>{urlError}</div>}
+                        <div>
+                          <Button
+                            type="button"
+                            variant="primary"
+                            onClick={async () => {
+                              setUrlError(null);
+                              const check = validatePublishedUrl(nextPublishedUrl, { required: true });
+                              if (!check.ok || !check.url) {
+                                setUrlError(check.ok ? 'Published URL is required.' : check.error);
+                                return;
+                              }
+                              if (urlCorrectionReason.trim().length < 3) {
+                                setUrlError('Reason is required (min 3 characters).');
+                                return;
+                              }
+                              try {
+                                await onUpdatePublishedUrl({
+                                  publishedUrl: check.url,
+                                  reason: urlCorrectionReason.trim(),
+                                });
+                                setEditUrlOpen(false);
+                                setUrlCorrectionReason('');
+                                setToast('Published URL updated.');
+                              } catch (err: any) {
+                                setUrlError(err?.message || 'Unable to update URL.');
+                              }
+                            }}
+                          >
+                            SAVE URL CORRECTION
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+
+                    {(item.urlHistory || []).length > 0 && (
+                      <div style={{ marginTop: '8px' }}>
+                        <span className="eyebrow">URL HISTORY</span>
+                        {(item.urlHistory || []).map((u) => (
+                          <div key={u.id} style={{ fontSize: '0.75rem', color: 'var(--grey)' }}>
+                            {u.publishedUrl} {u.reason ? `— "${u.reason}"` : ''}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
+
+              {/* Phase 3: Case Study Generator (reuses item data via source_item_id UNIQUE) */}
+              {item.status === 'Posted' && (
+                <div className="spec-block" style={{ marginTop: '14px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                    <div>
+                      <span className="eyebrow">CASE STUDY (LINKED TO ITEM)</span>
+                      <h3>CASE STUDY RECORD</h3>
+                    </div>
+                    <Pill>{(item.caseStudy?.status || csStatus).toUpperCase()}</Pill>
+                  </div>
+                  <p className="muted" style={{ fontSize: '0.78rem', margin: '6px 0' }}>
+                    Linked item: <strong>{item.title}</strong> · {item.references.length} references · {item.assets.length} assets
+                  </p>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <Field label="CHALLENGE">
+                      <Textarea
+                        rows={2}
+                        disabled={!canWrite || csBusy}
+                        placeholder="What problem or campaign goal did this piece address?"
+                        value={csChallenge}
+                        onChange={(e) => setCsChallenge(e.target.value)}
+                      />
+                    </Field>
+                    <Field label="EXECUTION">
+                      <Textarea
+                        rows={2}
+                        disabled={!canWrite || csBusy}
+                        placeholder="How was the creative executed?"
+                        value={csExecution}
+                        onChange={(e) => setCsExecution(e.target.value)}
+                      />
+                    </Field>
+                    <Field label="OUTCOME SUMMARY">
+                      <Textarea
+                        rows={2}
+                        disabled={!canWrite || csBusy}
+                        placeholder="Key results, audience response, or learnings..."
+                        value={csOutcome}
+                        onChange={(e) => setCsOutcome(e.target.value)}
+                      />
+                    </Field>
+                    {canWrite && onUpsertCaseStudy && (
+                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                        <Select
+                          aria-label="Case study status"
+                          value={csStatus}
+                          disabled={csBusy}
+                          onChange={(e) => setCsStatus(e.target.value as CaseStudyStatus)}
+                          style={{ width: 'auto' }}
+                        >
+                          <option value="draft">Draft</option>
+                          <option value="published">Published</option>
+                        </Select>
+                        <Button
+                          type="button"
+                          variant="primary"
+                          disabled={csBusy}
+                          onClick={async () => {
+                            setCsBusy(true);
+                            try {
+                              await onUpsertCaseStudy({
+                                challenge: csChallenge,
+                                execution: csExecution,
+                                outcomeSummary: csOutcome,
+                                status: csStatus,
+                              });
+                              setToast('Case study saved.');
+                            } catch (err: any) {
+                              setToast(err?.message || 'Unable to save case study.');
+                            } finally {
+                              setCsBusy(false);
+                            }
+                          }}
+                        >
+                          {csBusy ? 'SAVING...' : 'SAVE CASE STUDY'}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
               <div className="spec-block">
                 <span className="eyebrow">AUTO-ATTACHED SPECS</span>

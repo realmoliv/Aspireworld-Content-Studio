@@ -1065,6 +1065,9 @@ function ContentStudioApp() {
           onDeleteTask={(taskId) => studio.deleteItemTask(selected.id, taskId)}
           onScheduleItem={(input) => studio.scheduleItem(selected.id, input)}
           onReportPublishingFailure={(reason) => studio.reportPublishingFailure(selected.id, reason)}
+          onConfirmPublication={(input) => studio.confirmPublication(selected.id, input)}
+          onUpdatePublishedUrl={(input) => studio.updatePublishedUrl(selected.id, input)}
+          onUpsertCaseStudy={(input) => studio.upsertCaseStudy(selected.id, input)}
           onAddExternalAsset={async (input) => {
             if (!canWrite) {
               throw new Error('Unauthorized: write permission required.');

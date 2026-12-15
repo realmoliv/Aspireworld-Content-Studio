@@ -3,8 +3,8 @@ import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { uploadAssetFile, addExternalAssetLink, deleteAssetFile, getSignedAssetUrl, formatFileSize } from '@/lib/storage';
 import { getChecklistForType, defaultTeamMembers, getTeamMemberAvatar, savedReferences } from '@/constants';
 import type { Database } from '@/lib/database.types';
-import type { TeamMember, Lead, LeadActivity, CommentItem, ReferenceItem, ItemTask, ItemTaskStatus, ScheduleHistoryEntry, SchedulingMethod } from '@/types';
-import { utcIsoToLocalDateTimeInZone } from '@/lib/publishing';
+import type { TeamMember, Lead, LeadActivity, CommentItem, ReferenceItem, ItemTask, ItemTaskStatus, ScheduleHistoryEntry, SchedulingMethod, UrlHistoryEntry, CaseStudy, CaseStudyStatus } from '@/types';
+import { doesContentTypeRequirePublishedUrl, utcIsoToLocalDateTimeInZone, validatePublishedUrl } from '@/lib/publishing';
 import { getLocalTodayDate, validateNewLeadForm, type NewLeadInput } from '@/lib/leadValidation';
 import {
   createLatestRequestGuard,
@@ -127,6 +127,11 @@ export type Item = {
   publishingFailureReason?: string | null;
   tasks?: ItemTask[];
   scheduleHistory?: ScheduleHistoryEntry[];
+  actualPublishedAt?: string | null;
+  confirmedBy?: string | null;
+  publishedUrl?: string | null;
+  urlHistory?: UrlHistoryEntry[];
+  caseStudy?: CaseStudy | null;
 };
 
 export const specMap: Record<string, string[]> = {
@@ -381,6 +386,8 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     item_checklist(*),
     item_tasks(*),
     item_schedule_history(*),
+    item_url_history(*),
+    case_studies(*),
     item_comments(
       id,
       item_id,
@@ -510,6 +517,35 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
           actorId: h.actor_id ?? null,
           createdAt: h.created_at,
         })),
+      actualPublishedAt: row.actual_published_at ?? null,
+      confirmedBy: row.confirmed_by ?? null,
+      publishedUrl: row.published_url ?? null,
+      urlHistory: (row.item_url_history || [])
+        .sort((a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+        .map((u: any) => ({
+          id: u.id,
+          itemId: u.item_id,
+          publishedUrl: u.published_url,
+          reason: u.reason ?? null,
+          actorId: u.actor_id ?? null,
+          createdAt: u.created_at,
+        })),
+      caseStudy: (() => {
+        const cs = Array.isArray(row.case_studies) ? row.case_studies[0] : row.case_studies;
+        if (!cs) return null;
+        return {
+          id: cs.id,
+          sourceItemId: cs.source_item_id,
+          challenge: cs.challenge || '',
+          execution: cs.execution || '',
+          outcomeSummary: cs.outcome_summary || '',
+          status: (cs.status || 'draft') as CaseStudyStatus,
+          createdBy: cs.created_by ?? null,
+          updatedBy: cs.updated_by ?? null,
+          createdAt: cs.created_at,
+          updatedAt: cs.updated_at,
+        };
+      })(),
     };
   }, []);
 
@@ -1950,6 +1986,166 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         })
         .eq('id', itemId);
       if (updErr) throw updErr;
+      await fetchItems();
+    },
+    confirmPublication: async (
+      itemId: string,
+      input: { actualPublishedAt: string; publishedUrl?: string; reason?: string }
+    ) => {
+      const target = items.find((i) => i.id === itemId);
+      const urlRequired = doesContentTypeRequirePublishedUrl(target?.type);
+      const urlCheck = validatePublishedUrl(input.publishedUrl || '', { required: urlRequired });
+      if (!urlCheck.ok) {
+        throw new Error(urlCheck.error);
+      }
+      if (!isSupabaseConfigured) {
+        setItems((prev) =>
+          prev.map((it) => {
+            if (it.id !== itemId) return it;
+            const nextHistory = urlCheck.url
+              ? [
+                  {
+                    id: `url-${Date.now()}`,
+                    itemId,
+                    publishedUrl: urlCheck.url,
+                    reason: input.reason?.trim() || 'Initial publication confirmation',
+                    actorId: null,
+                    createdAt: new Date().toISOString(),
+                  },
+                  ...(it.urlHistory || []),
+                ]
+              : it.urlHistory || [];
+            return {
+              ...it,
+              status: 'Posted',
+              actualPublishedAt: input.actualPublishedAt,
+              publishedUrl: urlCheck.url,
+              publishingFailureReason: null,
+              urlHistory: nextHistory,
+            };
+          })
+        );
+        return;
+      }
+      const { data: userRes } = await supabase.auth.getUser();
+      const { error: itemErr } = await supabase
+        .from('items')
+        .update({
+          status: 'Posted',
+          actual_published_at: input.actualPublishedAt,
+          confirmed_by: userRes.user?.id ?? null,
+          published_url: urlCheck.url,
+          publishing_failure_reason: null,
+        })
+        .eq('id', itemId);
+      if (itemErr) throw itemErr;
+
+      if (urlCheck.url) {
+        const { error: urlErr } = await supabase.from('item_url_history').insert({
+          item_id: itemId,
+          published_url: urlCheck.url,
+          reason: input.reason?.trim() || 'Initial publication confirmation',
+          actor_id: userRes.user?.id ?? null,
+        });
+        if (urlErr) throw urlErr;
+      }
+      await fetchItems();
+    },
+    updatePublishedUrl: async (
+      itemId: string,
+      input: { publishedUrl: string; reason: string }
+    ) => {
+      const cleanReason = input.reason.trim();
+      if (cleanReason.length < 3) {
+        throw new Error('Please provide a reason for updating the published URL (min 3 chars).');
+      }
+      const urlCheck = validatePublishedUrl(input.publishedUrl, { required: true });
+      if (!urlCheck.ok || !urlCheck.url) {
+        throw new Error(urlCheck.ok ? 'Published URL is required.' : urlCheck.error);
+      }
+      if (!isSupabaseConfigured) {
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === itemId
+              ? {
+                  ...it,
+                  publishedUrl: urlCheck.url,
+                  urlHistory: [
+                    {
+                      id: `url-${Date.now()}`,
+                      itemId,
+                      publishedUrl: urlCheck.url!,
+                      reason: cleanReason,
+                      actorId: null,
+                      createdAt: new Date().toISOString(),
+                    },
+                    ...(it.urlHistory || []),
+                  ],
+                }
+              : it
+          )
+        );
+        return;
+      }
+      const { data: userRes } = await supabase.auth.getUser();
+      const { error: itemErr } = await supabase
+        .from('items')
+        .update({ published_url: urlCheck.url })
+        .eq('id', itemId);
+      if (itemErr) throw itemErr;
+
+      const { error: urlErr } = await supabase.from('item_url_history').insert({
+        item_id: itemId,
+        published_url: urlCheck.url,
+        reason: cleanReason,
+        actor_id: userRes.user?.id ?? null,
+      });
+      if (urlErr) throw urlErr;
+      await fetchItems();
+    },
+    upsertCaseStudy: async (
+      itemId: string,
+      input: { challenge: string; execution: string; outcomeSummary: string; status: CaseStudyStatus }
+    ) => {
+      if (!isSupabaseConfigured) {
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === itemId
+              ? {
+                  ...it,
+                  caseStudy: {
+                    id: it.caseStudy?.id || `cs-${Date.now()}`,
+                    sourceItemId: itemId,
+                    challenge: input.challenge,
+                    execution: input.execution,
+                    outcomeSummary: input.outcomeSummary,
+                    status: input.status,
+                    createdAt: it.caseStudy?.createdAt || new Date().toISOString(),
+                    updatedAt: new Date().toISOString(),
+                  },
+                }
+              : it
+          )
+        );
+        return;
+      }
+      const { data: userRes } = await supabase.auth.getUser();
+      const { error: csErr } = await supabase
+        .from('case_studies')
+        .upsert(
+          {
+            source_item_id: itemId,
+            challenge: input.challenge,
+            execution: input.execution,
+            outcome_summary: input.outcomeSummary,
+            status: input.status,
+            created_by: userRes.user?.id ?? null,
+            updated_by: userRes.user?.id ?? null,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'source_item_id' }
+        );
+      if (csErr) throw csErr;
       await fetchItems();
     },
     updateCopy,

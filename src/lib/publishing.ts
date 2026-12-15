@@ -165,3 +165,55 @@ export function canTransitionItemToReviewOrApproved(
     reason: `${unfinished.length} required contributor task${unfinished.length > 1 ? 's' : ''} still pending.`,
   };
 }
+
+/**
+ * Stories expire after 24h and do not require a permanent public post URL.
+ * Externally published formats (Reel, Post, Carousel, Feed Video, UGC Video, Festival Creative) require a URL.
+ */
+export function doesContentTypeRequirePublishedUrl(contentType?: string | null): boolean {
+  const normalized = (contentType || '').trim().toLowerCase();
+  if (normalized === 'story' || normalized === 'story series') {
+    return false;
+  }
+  return true;
+}
+
+export function validatePublishedUrl(
+  rawUrl: string,
+  options: { required?: boolean } = {}
+): { ok: true; url: string | null } | { ok: false; error: string } {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) {
+    if (options.required) {
+      return { ok: false, error: 'Published URL is required for this content type.' };
+    }
+    return { ok: true, url: null };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: 'Enter a valid HTTPS published URL.' };
+  }
+
+  if (parsed.protocol !== 'https:') {
+    return { ok: false, error: 'Published URL must use HTTPS.' };
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const isInstagram = host === 'instagram.com' || host === 'www.instagram.com';
+  if (isInstagram) {
+    const validIgPath = /^\/(reel|reels|p|tv)\/[^/]+/i.test(parsed.pathname);
+    if (!validIgPath) {
+      return {
+        ok: false,
+        error: 'Instagram URL must link to a specific post, reel, or TV URL (e.g. /reel/... or /p/...).',
+      };
+    }
+  } else if (!parsed.pathname || parsed.pathname === '/') {
+    return { ok: false, error: 'Published URL must link to a specific published post.' };
+  }
+
+  return { ok: true, url: parsed.toString() };
+}
