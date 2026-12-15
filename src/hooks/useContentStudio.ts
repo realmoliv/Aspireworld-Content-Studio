@@ -1,9 +1,9 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
-import { uploadAssetFile, deleteAssetFile, getSignedAssetUrl, formatFileSize } from '@/lib/storage';
-import { getChecklistForType, defaultTeamMembers, getTeamMemberAvatar } from '@/constants';
+import { uploadAssetFile, addExternalAssetLink, deleteAssetFile, getSignedAssetUrl, formatFileSize } from '@/lib/storage';
+import { getChecklistForType, defaultTeamMembers, getTeamMemberAvatar, savedReferences } from '@/constants';
 import type { Database } from '@/lib/database.types';
-import type { TeamMember, Lead, LeadActivity, CommentItem } from '@/types';
+import type { TeamMember, Lead, LeadActivity, CommentItem, ReferenceItem } from '@/types';
 import { getLocalTodayDate, validateNewLeadForm, type NewLeadInput } from '@/lib/leadValidation';
 import {
   createLatestRequestGuard,
@@ -82,6 +82,7 @@ export type Item = {
   };
   references: {
     id?: string;
+    libraryRefId?: string | null;
     url: string;
     label: string;
     instruction: string;
@@ -101,6 +102,9 @@ export type Item = {
     storage_path?: string | null;
     file_size?: number | null;
     mime_type?: string | null;
+    asset_type?: 'upload' | 'external_link';
+    external_url?: string | null;
+    provider?: string | null;
     uploaded_at?: string;
   }[];
   checklist: {
@@ -213,6 +217,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>(defaultTeamMembers);
   const [mentionCandidates, setMentionCandidates] = useState<MentionCandidate[]>([]);
   const [mentionCandidatesError, setMentionCandidatesError] = useState<string | null>(null);
+  const [referenceLibrary, setReferenceLibrary] = useState<ReferenceItem[]>(savedReferences);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [dbTablesMissing, setDbTablesMissing] = useState(false);
@@ -259,6 +264,81 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
       return defaultTeamMembers;
     }
   }, [enabled]);
+
+  const fetchReferenceLibrary = useCallback(async () => {
+    if (!isSupabaseConfigured || !enabled) {
+      setReferenceLibrary(savedReferences);
+      return;
+    }
+    try {
+      const { data, error: refErr } = await (supabase.from('reference_library') as any)
+        .select('id, label, url, ref_type, pillar, instruction')
+        .order('created_at', { ascending: false });
+      if (refErr || !Array.isArray(data)) {
+        return;
+      }
+      setReferenceLibrary(
+        data.map((r: any) => ({
+          id: r.id,
+          libraryRefId: r.id,
+          label: r.label,
+          url: r.url,
+          type: r.ref_type || 'Inspiration',
+          pillar: r.pillar || undefined,
+          instruction: r.instruction || '',
+        }))
+      );
+    } catch {
+      // Preserve fallback references if reference_library is not yet migrated
+    }
+  }, [enabled]);
+
+  const addLibraryReference = async (ref: ReferenceItem): Promise<ReferenceItem> => {
+    if (!enabled || !canWrite) {
+      throw new Error('Unauthorized: write permission required.');
+    }
+    const cleanUrl = (ref.url || '').trim();
+    const existing = referenceLibrary.find((r) => r.url.trim() === cleanUrl);
+    if (existing) return existing;
+
+    if (!isSupabaseConfigured || !userId) {
+      const localRef: ReferenceItem = {
+        ...ref,
+        id: ref.id || `lib-${Date.now()}`,
+        libraryRefId: ref.id || `lib-${Date.now()}`,
+      };
+      setReferenceLibrary((prev) => [localRef, ...prev]);
+      return localRef;
+    }
+
+    const { data, error: insertErr } = await (supabase.from('reference_library') as any)
+      .insert({
+        label: ref.label.trim(),
+        url: cleanUrl,
+        ref_type: ref.type || 'Inspiration',
+        pillar: ref.pillar || null,
+        instruction: (ref.instruction || '').trim(),
+        created_by: userId,
+      })
+      .select('id, label, url, ref_type, pillar, instruction')
+      .single();
+
+    if (insertErr || !data) {
+      throw new Error(insertErr?.message || 'Unable to save reference to library.');
+    }
+
+    const created: ReferenceItem = {
+      id: data.id,
+      libraryRefId: data.id,
+      label: data.label,
+      url: data.url,
+      type: data.ref_type || 'Inspiration',
+      pillar: data.pillar || undefined,
+      instruction: data.instruction || '',
+    };
+    setReferenceLibrary((prev) => [created, ...prev]);
+    return created;
+  };
 
   const refreshMentionCandidates = useCallback(async (): Promise<MentionCandidate[]> => {
     if (!isSupabaseConfigured || !enabled) {
@@ -344,6 +424,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         .sort((a: any, b: any) => a.sort_order - b.sort_order)
         .map((r: any) => ({
           id: r.id,
+          libraryRefId: r.library_ref_id ?? null,
           url: r.url || '',
           label: r.label,
           instruction: r.instruction || '',
@@ -362,6 +443,9 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         id: a.id,
         name: a.file_name,
         version: a.version_label,
+        asset_type: a.asset_type || 'upload',
+        external_url: a.external_url ?? null,
+        provider: a.provider ?? null,
         storage_path: a.storage_path,
         file_size: a.file_size,
         mime_type: a.mime_type,
@@ -579,6 +663,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         await Promise.all([
           fetchItems(),
           refreshMentionCandidates(),
+          fetchReferenceLibrary(),
           canAccessLeads ? fetchLeads(members) : Promise.resolve(setLeads([])),
         ]);
       } catch {
@@ -830,25 +915,25 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         for (let i = 0; i < patch.references.length; i++) {
           const r = patch.references[i];
           if (r.id) {
-            await supabase
-              .from('item_references')
+            await (supabase.from('item_references') as any)
               .update({
                 label: r.label,
                 url: r.url,
                 instruction: r.instruction,
                 ref_type: r.type,
+                library_ref_id: r.libraryRefId ?? null,
                 sort_order: i,
               })
               .eq('id', r.id);
           } else {
-            const { data } = await supabase
-              .from('item_references')
+            const { data } = await (supabase.from('item_references') as any)
               .insert({
                 item_id: id,
                 label: r.label,
                 url: r.url,
                 instruction: r.instruction,
                 ref_type: r.type,
+                library_ref_id: r.libraryRefId ?? null,
                 sort_order: i,
               })
               .select('id')
@@ -1021,6 +1106,28 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         text_on_screen: '',
         sort_order: 0,
       });
+
+      // Persist any references selected during item creation
+      if (next.references.length > 0) {
+        const refsToInsert = next.references.map((r, i) => ({
+          item_id: created.id,
+          label: r.label,
+          url: r.url,
+          instruction: r.instruction || '',
+          ref_type: r.type || 'Inspiration',
+          library_ref_id: r.libraryRefId ?? null,
+          sort_order: i,
+        }));
+        const { data: insertedRefs } = await (supabase.from('item_references') as any)
+          .insert(refsToInsert)
+          .select('id');
+        if (Array.isArray(insertedRefs)) {
+          next.references = next.references.map((r, idx) => ({
+            ...r,
+            id: insertedRefs[idx]?.id ?? r.id,
+          }));
+        }
+      }
 
       next.id = created.id;
       next.dueDate = (created as any).due_date ?? null;
@@ -1491,6 +1598,9 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         id: result.id,
         name: result.name,
         version: result.version,
+        asset_type: 'upload' as const,
+        external_url: null,
+        provider: null,
         storage_path: result.storage_path,
         file_size: result.file_size,
         mime_type: result.mime_type,
@@ -1505,6 +1615,37 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
       console.error('Upload failed:', err);
       throw err;
     }
+  };
+
+  const addExternalAsset = async (
+    itemId: string,
+    input: { url: string; label?: string; version: string }
+  ) => {
+    if (!enabled || !canWrite) {
+      throw new Error('Unauthorized: write permission required.');
+    }
+    const result = await addExternalAssetLink(itemId, {
+      url: input.url,
+      label: input.label,
+      versionLabel: input.version,
+      userId,
+    });
+    const newAsset = {
+      id: result.id,
+      name: result.name,
+      version: result.version,
+      asset_type: 'external_link' as const,
+      external_url: result.external_url ?? input.url,
+      provider: result.provider ?? 'google_drive',
+      storage_path: null,
+      file_size: null,
+      mime_type: null,
+      uploaded_at: result.uploaded_at,
+    };
+    setItems((curr) =>
+      curr.map((i) => (i.id === itemId ? { ...i, assets: [...i.assets, newAsset] } : i))
+    );
+    return newAsset;
   };
 
   const removeAsset = async (itemId: string, assetId: string, storagePath?: string | null) => {
@@ -1581,9 +1722,12 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     addLead,
     deleteLead,
     uploadAsset,
+    addExternalAsset,
     removeAsset,
     deleteItem,
     teamMembers,
+    referenceLibrary,
+    addLibraryReference,
     mentionCandidates,
     mentionCandidatesError,
     refreshMentionCandidates,

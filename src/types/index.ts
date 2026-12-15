@@ -29,6 +29,7 @@ export type Copywriting = {
 
 export type ReferenceItem = {
   id?: string;
+  libraryRefId?: string | null;
   url: string;
   label: string;
   instruction: string;
@@ -47,6 +48,9 @@ export type AssetItem = {
   id?: string;
   name: string;
   version: string;
+  asset_type?: 'upload' | 'external_link';
+  external_url?: string | null;
+  provider?: string | null;
   storage_path?: string | null;
   file_size?: number | null;
   mime_type?: string | null;

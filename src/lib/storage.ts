@@ -4,11 +4,96 @@ export interface AssetUploadResult {
   id: string;
   name: string;
   version: string;
+  asset_type?: 'upload' | 'external_link';
+  external_url?: string | null;
+  provider?: string | null;
   storage_path: string;
   file_size?: number;
   mime_type?: string;
   uploaded_at: string;
   error?: string;
+}
+
+const GOOGLE_DRIVE_HOSTS = new Set(['drive.google.com', 'docs.google.com']);
+
+export function validateGoogleDriveUrl(
+  rawUrl: string
+): { ok: true; url: string } | { ok: false; error: string } {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Google Drive URL is required.' };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: 'Please enter a valid https://drive.google.com or https://docs.google.com URL.' };
+  }
+  if (parsed.protocol !== 'https:' || !GOOGLE_DRIVE_HOSTS.has(parsed.hostname.toLowerCase())) {
+    return {
+      ok: false,
+      error: 'Only HTTPS Google Drive links (drive.google.com or docs.google.com) are supported.',
+    };
+  }
+  if (!parsed.pathname || parsed.pathname === '/') {
+    return { ok: false, error: 'Please paste the full Google Drive file or folder link.' };
+  }
+  return { ok: true, url: parsed.toString() };
+}
+
+export async function addExternalAssetLink(
+  itemId: string,
+  input: { url: string; label?: string; versionLabel: string; userId?: string }
+): Promise<AssetUploadResult> {
+  const urlCheck = validateGoogleDriveUrl(input.url);
+  if (!urlCheck.ok) {
+    throw new Error(urlCheck.error);
+  }
+  const cleanLabel = (input.label || '').trim() || 'Google Drive Video';
+
+  if (!isSupabaseConfigured) {
+    return {
+      id: `a${Date.now()}`,
+      name: cleanLabel,
+      version: input.versionLabel,
+      asset_type: 'external_link',
+      external_url: urlCheck.url,
+      provider: 'google_drive',
+      storage_path: '',
+      uploaded_at: new Date().toISOString(),
+    };
+  }
+
+  const { data: assetRow, error: dbErr } = await (supabase.from('item_assets') as any)
+    .insert({
+      item_id: itemId,
+      file_name: cleanLabel,
+      version_label: input.versionLabel,
+      asset_type: 'external_link',
+      external_url: urlCheck.url,
+      provider: 'google_drive',
+      storage_path: null,
+      mime_type: null,
+      file_size: null,
+      uploaded_by: input.userId || null,
+    })
+    .select()
+    .single();
+
+  if (dbErr || !assetRow) {
+    throw new Error(`External link save failed: ${dbErr?.message || 'Unknown error'}`);
+  }
+
+  return {
+    id: assetRow.id,
+    name: assetRow.file_name,
+    version: assetRow.version_label,
+    asset_type: 'external_link',
+    external_url: assetRow.external_url || urlCheck.url,
+    provider: assetRow.provider || 'google_drive',
+    storage_path: '',
+    uploaded_at: assetRow.uploaded_at,
+  };
 }
 
 export function formatFileSize(bytes?: number | null): string {

@@ -146,6 +146,7 @@ export interface Database {
           instruction: string;
           ref_type: string;
           sort_order: number;
+          library_ref_id: string | null;
         };
         Insert: {
           id?: string;
@@ -155,6 +156,7 @@ export interface Database {
           instruction: string;
           ref_type: string;
           sort_order: number;
+          library_ref_id?: string | null;
         };
         Update: {
           id?: string;
@@ -164,6 +166,7 @@ export interface Database {
           instruction?: string;
           ref_type?: string;
           sort_order?: number;
+          library_ref_id?: string | null;
         };
         Relationships: [
           {
@@ -173,6 +176,39 @@ export interface Database {
             referencedColumns: ['id'];
           },
         ];
+      };
+      reference_library: {
+        Row: {
+          id: string;
+          label: string;
+          url: string;
+          ref_type: string;
+          instruction: string;
+          pillar: string | null;
+          created_by: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          label: string;
+          url: string;
+          ref_type?: string;
+          instruction?: string;
+          pillar?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          label?: string;
+          url?: string;
+          ref_type?: string;
+          instruction?: string;
+          pillar?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+        };
+        Relationships: [];
       };
       item_shots: {
         Row: {
@@ -219,6 +255,9 @@ export interface Database {
           file_size: number | null;
           uploaded_by: string | null;
           uploaded_at: string;
+          asset_type: 'upload' | 'external_link';
+          external_url: string | null;
+          provider: string | null;
         };
         Insert: {
           id?: string;
@@ -230,6 +269,9 @@ export interface Database {
           file_size?: number | null;
           uploaded_by?: string | null;
           uploaded_at?: string;
+          asset_type?: 'upload' | 'external_link';
+          external_url?: string | null;
+          provider?: string | null;
         };
         Update: {
           id?: string;
@@ -241,6 +283,9 @@ export interface Database {
           file_size?: number | null;
           uploaded_by?: string | null;
           uploaded_at?: string;
+          asset_type?: 'upload' | 'external_link';
+          external_url?: string | null;
+          provider?: string | null;
         };
         Relationships: [
           {

@@ -835,6 +835,8 @@ function ContentStudioApp() {
               search={search}
               setSearch={setSearch}
               canWrite={canWrite}
+              externalLibraryRefs={studio.referenceLibrary}
+              onSaveToLibrary={studio.addLibraryReference}
               onUse={(ref: ReferenceItem) => {
                 if (!canWrite) return;
                 const target = items[0];
@@ -997,6 +999,7 @@ function ContentStudioApp() {
         defaultMonth={month}
         preset={addItemModal.preset}
         teamMembers={studio.teamMembers}
+        referenceLibrary={studio.referenceLibrary}
         onClose={() => setAddItemModal({ open: false })}
         onCreate={handleCreateItem}
       />
@@ -1055,6 +1058,35 @@ function ContentStudioApp() {
               }
               return res;
             },
+          }}
+          referenceLibrary={studio.referenceLibrary}
+          onAddExternalAsset={async (input) => {
+            if (!canWrite) {
+              throw new Error('Unauthorized: write permission required.');
+            }
+            if (isConnected) {
+              const res = await studio.addExternalAsset(selected.id, input);
+              setToast(`Linked ${res.name} (${input.version.toUpperCase()})`);
+              return res;
+            } else {
+              const mockAsset = {
+                id: `a${Date.now()}`,
+                name: input.label?.trim() || 'Google Drive Video',
+                version: input.version,
+                storage_path: null,
+                file_size: 0,
+                mime_type: 'video/external-link',
+                asset_type: 'external_link' as const,
+                external_url: input.url,
+                provider: 'google_drive',
+                uploaded_at: new Date().toISOString(),
+              };
+              updateItem(selected.id, {
+                assets: [...selected.assets, mockAsset],
+              });
+              setToast(`Linked ${mockAsset.name} (${input.version.toUpperCase()})`);
+              return mockAsset;
+            }
           }}
           onUploadAsset={async (file, version) => {
             if (!canWrite) {

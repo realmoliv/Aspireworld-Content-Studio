@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import type { Item, ContentType, Pillar, TeamMember, CommentItem } from '@/types';
+import type { Item, ContentType, Pillar, TeamMember, CommentItem, ReferenceItem } from '@/types';
 import { Button, Field, Input, Textarea, Select, Pill, Avatar } from '@/components/ui';
 import { AssetUploadManager } from '@/components/AssetUploadManager';
 import { MentionTextarea } from '@/components/MentionTextarea';
@@ -70,7 +70,7 @@ interface DetailDrawerProps {
   teamMembers?: TeamMember[];
   onClose: () => void;
   onUpdate: (patch: Partial<Item>) => void;
-  onApprove?: () => Promise<void>;
+  onApprove?: () => Promise<{ ok?: boolean; error?: string } | void>;
   onCopy: (key: keyof Item['copy'], value: string) => void;
   onDuplicate: () => void;
   onDuplicateNext: () => void;
@@ -81,7 +81,9 @@ interface DetailDrawerProps {
   isAdmin?: boolean;
   canDelete?: boolean;
   onUploadAsset?: (file: File, version: string) => Promise<any>;
+  onAddExternalAsset?: (input: { url: string; label?: string; version: string }) => Promise<any>;
   onDeleteAsset?: (assetId: string, storagePath?: string | null) => Promise<void>;
+  referenceLibrary?: ReferenceItem[];
   onAddComment?: (
     text: string,
     selectedMentions?: SelectedMention[]
@@ -148,7 +150,9 @@ export function DetailDrawer({
   isAdmin = false,
   canDelete,
   onUploadAsset,
+  onAddExternalAsset,
   onDeleteAsset,
+  referenceLibrary = [],
   onAddComment,
   onEditComment,
   onDeleteComment,
@@ -185,6 +189,9 @@ export function DetailDrawer({
   const [excusingEventId, setExcusingEventId] = useState<string | null>(null);
   const [excuseReasonInput, setExcuseReasonInput] = useState('');
   const [excuseError, setExcuseError] = useState<string | null>(null);
+  const [confirmApproveOpen, setConfirmApproveOpen] = useState(false);
+  const [approving, setApproving] = useState(false);
+  const [approvalError, setApprovalError] = useState<string | null>(null);
 
   const isCarousel = item.type === 'Carousel';
 
@@ -199,6 +206,9 @@ export function DetailDrawer({
     setExcusingEventId(null);
     setExcuseReasonInput('');
     setExcuseError(null);
+    setConfirmApproveOpen(false);
+    setApproving(false);
+    setApprovalError(null);
     setComment('');
     setCreateSelectedMentions([]);
     setCommentSubmitting(false);
@@ -254,6 +264,41 @@ export function DetailDrawer({
     const text = `${item.title}\n${item.type} · ${item.pillar} · ${item.date} ${item.time}\n\nGOAL\n${item.goal}\n\nBRIEF\n${item.brief}\n\nON-SCREEN TEXT\n${item.copy.onScreen}\n\nCAPTION\n${item.copy.caption}\n\nCTA\n${item.copy.cta}\n\nSPECS\n${item.specs.join('\n')}`;
     navigator.clipboard?.writeText(text);
     setToast('Brief copied for sharing.');
+  };
+
+  const canApproveRole = Boolean(isAdmin || viewerRole?.isReviewer);
+  const isSelfAssigned = Boolean(viewerRole?.userId && item.assigneeId === viewerRole.userId);
+  const isPostApprovalStatus = ['Approved', 'Scheduled', 'Posted', 'Cancelled'].includes(item.status);
+  const canShowApproveAction =
+    item.status === 'In Review' && canApproveRole && Boolean(onApprove) && !isPostApprovalStatus;
+
+  const openApproveConfirm = () => {
+    if (!canShowApproveAction || isSelfAssigned || approving) return;
+    setApprovalError(null);
+    setConfirmApproveOpen(true);
+  };
+
+  const handleConfirmApprove = async () => {
+    if (!onApprove || approving || !canShowApproveAction || isSelfAssigned) return;
+    setApproving(true);
+    setApprovalError(null);
+    try {
+      const res = await onApprove();
+      if (res && res.ok === false) {
+        const msg = res.error || 'Unable to approve item.';
+        setApprovalError(msg);
+        setToast(msg);
+        return;
+      }
+      setConfirmApproveOpen(false);
+      setToast('Item approved.');
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to approve item.';
+      setApprovalError(msg);
+      setToast(msg);
+    } finally {
+      setApproving(false);
+    }
   };
 
   const refreshCommentsThread = async () => {
@@ -611,8 +656,8 @@ export function DetailDrawer({
                     onChange={(e) => {
                       const nextStatus = e.target.value as any;
                       if (nextStatus === 'Approved') {
-                        if (onApprove) void onApprove();
-                        else setToast('Use the Approve Item action to approve items.');
+                        if (canShowApproveAction && !isSelfAssigned) openApproveConfirm();
+                        else setToast('Use the Approve Item action while item is In Review.');
                         return;
                       }
                       if (canWrite) onUpdate({ status: nextStatus });
@@ -624,21 +669,21 @@ export function DetailDrawer({
                       </option>
                     ))}
                   </Select>
-                  {item.status === 'In Review' &&
-                    (isAdmin || viewerRole?.isReviewer) &&
-                    onApprove && (
-                      <div style={{ marginTop: '8px' }}>
-                        <Button
-                          variant="primary"
-                          onClick={() => void onApprove()}
-                          disabled={Boolean(viewerRole?.userId && item.assigneeId === viewerRole.userId)}
-                        >
-                          {viewerRole?.userId && item.assigneeId === viewerRole.userId
-                            ? 'Self-Approval Prohibited'
+                  {canShowApproveAction && (
+                    <div style={{ marginTop: '8px' }}>
+                      <Button
+                        variant="primary"
+                        onClick={openApproveConfirm}
+                        disabled={isSelfAssigned || approving}
+                      >
+                        {isSelfAssigned
+                          ? 'Self-Approval Prohibited'
+                          : approving
+                            ? 'Approving...'
                             : 'Approve Item'}
-                        </Button>
-                      </div>
-                    )}
+                      </Button>
+                    </div>
+                  )}
                 </Field>
                 <Field label="GOAL">
                   <Select
@@ -673,7 +718,12 @@ export function DetailDrawer({
                 </Field>
               </div>
 
-              <DetailReferences item={item} onUpdate={onUpdate} canWrite={canWrite} />
+              <DetailReferences
+                item={item}
+                onUpdate={onUpdate}
+                canWrite={canWrite}
+                referenceLibrary={referenceLibrary}
+              />
 
               <div className="spec-block">
                 <span className="eyebrow">AUTO-ATTACHED SPECS</span>
@@ -858,6 +908,7 @@ export function DetailDrawer({
               itemId={item.id}
               assets={item.assets || []}
               onUpload={onUploadAsset || (async () => {})}
+              onAddExternalLink={onAddExternalAsset}
               onDelete={onDeleteAsset || (async () => {})}
               canWrite={canWrite}
               isAdmin={isAdmin}
@@ -1181,26 +1232,49 @@ export function DetailDrawer({
                 )}
               </div>
 
-              {canWrite && (
+              {(canWrite || canShowApproveAction) && (
                 <div className="approval">
-                  <Button
-                    onClick={() => {
-                      onUpdate({ status: 'In Design/Edit' });
-                      setToast('Changes requested.');
-                    }}
-                  >
-                    REQUEST CHANGES
-                  </Button>
-                  <Button
-                    variant="primary"
-                    onClick={() => {
-                      onUpdate({ status: 'Approved' });
-                      setToast('Item approved.');
-                    }}
-                  >
-                    APPROVE
-                  </Button>
+                  {canWrite && !isPostApprovalStatus && item.status !== 'In Design/Edit' && (
+                    <Button
+                      onClick={() => {
+                        onUpdate({ status: 'In Design/Edit' });
+                        setToast('Changes requested.');
+                      }}
+                    >
+                      REQUEST CHANGES
+                    </Button>
+                  )}
+                  {item.status === 'Idea' && canWrite && (
+                    <Button
+                      variant="secondary"
+                      disabled={!item.size || !item.assigneeId}
+                      onClick={() => {
+                        onUpdate({ status: 'In Review' });
+                        setToast('Moved to In Review.');
+                      }}
+                    >
+                      MOVE TO IN REVIEW
+                    </Button>
+                  )}
+                  {canShowApproveAction && (
+                    <Button
+                      variant="primary"
+                      disabled={isSelfAssigned || approving}
+                      onClick={openApproveConfirm}
+                    >
+                      {isSelfAssigned
+                        ? 'Self-Approval Prohibited'
+                        : approving
+                          ? 'APPROVING...'
+                          : 'Approve Item'}
+                    </Button>
+                  )}
                 </div>
+              )}
+              {item.status === 'Idea' && (!item.size || !item.assigneeId) && canApproveRole && (
+                <p className="muted" style={{ fontSize: '0.78rem', marginTop: '6px' }}>
+                  Set item size and assignee, then move to In Review before approving.
+                </p>
               )}
             </>
           )}
@@ -1593,6 +1667,66 @@ export function DetailDrawer({
             </div>
           )}
         </div>
+        {confirmApproveOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm item approval"
+            style={{
+              position: 'fixed',
+              inset: 0,
+              background: 'rgba(0, 0, 0, 0.72)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 'var(--space-4)',
+              zIndex: 60,
+            }}
+          >
+            <div
+              style={{
+                background: 'var(--surface)',
+                border: '1px solid var(--line)',
+                borderRadius: '6px',
+                padding: 'var(--space-4)',
+                maxWidth: '26rem',
+                width: '100%',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 'var(--space-3)',
+              }}
+            >
+              <h3 style={{ margin: 0 }}>Confirm Approval</h3>
+              <p style={{ margin: 0, fontSize: '0.88rem', lineHeight: 1.5 }}>
+                Approve <strong>{item.title}</strong> (current status: <strong>{item.status}</strong>)?
+              </p>
+              {approvalError && (
+                <p className="comment-error-text" role="alert">
+                  {approvalError}
+                </p>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--space-2)' }}>
+                <Button
+                  variant="secondary"
+                  disabled={approving}
+                  onClick={() => {
+                    setConfirmApproveOpen(false);
+                    setApprovalError(null);
+                  }}
+                >
+                  CANCEL
+                </Button>
+                <Button
+                  variant="primary"
+                  disabled={approving}
+                  onClick={() => void handleConfirmApprove()}
+                >
+                  {approving ? 'APPROVING...' : 'CONFIRM APPROVAL'}
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
       </aside>
     </div>
   );
@@ -1602,10 +1736,12 @@ function DetailReferences({
   item,
   onUpdate,
   canWrite = false,
+  referenceLibrary = [],
 }: {
   item: Item;
   onUpdate: (patch: Partial<Item>) => void;
   canWrite?: boolean;
+  referenceLibrary?: ReferenceItem[];
 }) {
   const [collapsedIndices, setCollapsedIndices] = useState<Record<number, boolean>>({});
 
@@ -1623,6 +1759,33 @@ function DetailReferences({
     });
   };
 
+  const addFromLibrary = (selectedKey: string) => {
+    if (!canWrite || !selectedKey) return;
+    const match = referenceLibrary.find(
+      (r) => (r.id || r.url) === selectedKey
+    );
+    if (!match) return;
+    const alreadyLinked = item.references.some(
+      (r) =>
+        (match.id && r.libraryRefId === match.id) ||
+        (match.url && r.url.trim() === match.url.trim())
+    );
+    if (alreadyLinked) return;
+    onUpdate({
+      references: [
+        ...item.references,
+        {
+          libraryRefId: match.id ?? null,
+          label: match.label,
+          url: match.url,
+          instruction: match.instruction || '',
+          type: match.type || 'Inspiration',
+          pillar: match.pillar,
+        },
+      ],
+    });
+  };
+
   const remove = (index: number) => {
     if (!canWrite) return;
     const next = item.references.filter((_, idx) => idx !== index);
@@ -1636,7 +1799,25 @@ function DetailReferences({
           <span className="eyebrow">SOURCE MATERIAL</span>
           <h3>REFERENCES & EMBEDDED PREVIEWS</h3>
         </div>
-        {canWrite && <Button onClick={add}>+ ADD LINK</Button>}
+        {canWrite && (
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+            {referenceLibrary.length > 0 && (
+              <Select
+                aria-label="Select from Reference Library"
+                value=""
+                onChange={(e) => addFromLibrary(e.target.value)}
+              >
+                <option value="">+ From Reference Library...</option>
+                {referenceLibrary.map((lib, idx) => (
+                  <option key={lib.id || lib.url || idx} value={lib.id || lib.url}>
+                    {lib.label} ({lib.type})
+                  </option>
+                ))}
+              </Select>
+            )}
+            <Button onClick={add}>+ ADD LINK</Button>
+          </div>
+        )}
       </div>
 
       {item.references.length ? (

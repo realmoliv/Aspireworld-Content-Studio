@@ -1,10 +1,13 @@
 import { useState, useRef } from 'react';
-import { formatFileSize, getSignedAssetUrl } from '@/lib/storage';
+import { formatFileSize, getSignedAssetUrl, validateGoogleDriveUrl } from '@/lib/storage';
 
 interface Asset {
   id?: string;
   name: string;
   version: string;
+  asset_type?: 'upload' | 'external_link';
+  external_url?: string | null;
+  provider?: string | null;
   storage_path?: string | null;
   file_size?: number | null;
   mime_type?: string | null;
@@ -15,6 +18,7 @@ interface AssetUploadManagerProps {
   itemId: string;
   assets: Asset[];
   onUpload: (file: File, version: string) => Promise<any>;
+  onAddExternalLink?: (input: { url: string; label?: string; version: string }) => Promise<any>;
   onDelete: (assetId: string, storagePath?: string | null) => Promise<void>;
   canWrite?: boolean;
   isAdmin?: boolean;
@@ -25,12 +29,16 @@ export function AssetUploadManager({
   itemId,
   assets,
   onUpload,
+  onAddExternalLink,
   onDelete,
   canWrite = false,
   isAdmin = false,
   canDelete,
 }: AssetUploadManagerProps) {
   const effectiveCanDelete = canDelete ?? isAdmin;
+  const [sourceMode, setSourceMode] = useState<'upload' | 'drive'>('upload');
+  const [driveUrl, setDriveUrl] = useState('');
+  const [driveLabel, setDriveLabel] = useState('');
   const [version, setVersion] = useState<'v1' | 'v2' | 'final'>(() => {
     if (!assets || assets.length === 0) return 'v1';
     if (assets.length === 1) return 'v2';
@@ -77,7 +85,39 @@ export function AssetUploadManager({
     if (file) handleFile(file);
   };
 
+  const handleAddDriveLink = async () => {
+    if (!canWrite || !onAddExternalLink) return;
+    setError(null);
+    const check = validateGoogleDriveUrl(driveUrl);
+    if (!check.ok) {
+      setError(check.error);
+      return;
+    }
+    setUploading(true);
+    setUploadProgress('Saving Google Drive link...');
+    try {
+      await onAddExternalLink({
+        url: check.url,
+        label: driveLabel.trim() || undefined,
+        version,
+      });
+      setDriveUrl('');
+      setDriveLabel('');
+      setUploadProgress(null);
+      if (version === 'v1') setVersion('v2');
+      else if (version === 'v2') setVersion('final');
+    } catch (err: any) {
+      setError(err?.message || 'Failed to save Google Drive link.');
+    } finally {
+      setUploading(false);
+    }
+  };
+
   const handleDownload = async (asset: Asset) => {
+    if (asset.asset_type === 'external_link' && asset.external_url) {
+      window.open(asset.external_url, '_blank', 'noopener,noreferrer');
+      return;
+    }
     if (asset.storage_path) {
       const url = await getSignedAssetUrl(asset.storage_path);
       if (url) {
@@ -130,8 +170,84 @@ export function AssetUploadManager({
         </div>
       )}
 
-      {/* Upload Drop Zone */}
-      {canWrite && (
+      {/* Upload Drop Zone or External Google Drive Link */}
+      {canWrite && onAddExternalLink && (
+        <div style={{ display: 'flex', gap: '0.5rem' }}>
+          <button
+            type="button"
+            onClick={() => {
+              setSourceMode('upload');
+              setError(null);
+            }}
+            className={`btn ${sourceMode === 'upload' ? 'btn-primary' : 'btn-secondary'}`}
+            style={{ fontSize: '0.75rem', padding: '0.3rem 0.75rem' }}
+          >
+            UPLOAD FILE
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSourceMode('drive');
+              setError(null);
+            }}
+            className={`btn ${sourceMode === 'drive' ? 'btn-primary' : 'btn-secondary'}`}
+            style={{ fontSize: '0.75rem', padding: '0.3rem 0.75rem' }}
+          >
+            GOOGLE DRIVE LINK
+          </button>
+        </div>
+      )}
+
+      {canWrite && sourceMode === 'drive' && onAddExternalLink ? (
+        <div
+          style={{
+            border: '1px solid var(--line)',
+            background: 'var(--surface-2)',
+            padding: 'var(--space-3)',
+            borderRadius: '4px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '0.6rem',
+          }}
+        >
+          <label className="field">
+            <span>GOOGLE DRIVE URL <b>REQUIRED</b></span>
+            <input
+              type="url"
+              className="input"
+              placeholder="https://drive.google.com/file/d/..."
+              value={driveUrl}
+              onChange={(e) => setDriveUrl(e.target.value)}
+              disabled={uploading}
+            />
+          </label>
+          <label className="field">
+            <span>ASSET LABEL (OPTIONAL)</span>
+            <input
+              type="text"
+              className="input"
+              placeholder="e.g. Raw 4K Edit — Final Cut"
+              value={driveLabel}
+              onChange={(e) => setDriveLabel(e.target.value)}
+              disabled={uploading}
+            />
+          </label>
+          <p className="muted" style={{ margin: 0, fontSize: '0.76rem', lineHeight: 1.4 }}>
+            Link-only reference: videos are not copied into Studio storage. Ensure Drive permissions grant access to the intended team members.
+          </p>
+          <div>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={uploading || !driveUrl.trim()}
+              onClick={() => void handleAddDriveLink()}
+              style={{ fontSize: '0.78rem', padding: '0.45rem 0.9rem' }}
+            >
+              {uploading ? 'SAVING LINK...' : `ATTACH DRIVE LINK AS ${version.toUpperCase()}`}
+            </button>
+          </div>
+        </div>
+      ) : canWrite ? (
         <div
           className={`upload ${isDragging ? 'dragging' : ''}`}
           onDragOver={(e) => {
@@ -172,7 +288,7 @@ export function AssetUploadManager({
             }}
           />
         </div>
-      )}
+      ) : null}
 
       {/* Upload Feedback */}
       {uploadProgress && (
@@ -226,7 +342,8 @@ export function AssetUploadManager({
                     {a.name}
                   </strong>
                   <small style={{ color: 'var(--grey)', fontSize: '0.75rem' }}>
-                    {formatFileSize(a.file_size)} {a.uploaded_at ? `· ${new Date(a.uploaded_at).toLocaleDateString()}` : '· Attached'}
+                    {a.asset_type === 'external_link' ? 'Google Drive Link' : formatFileSize(a.file_size)}{' '}
+                    {a.uploaded_at ? `· ${new Date(a.uploaded_at).toLocaleDateString()}` : '· Attached'}
                   </small>
                 </div>
               </div>
@@ -237,9 +354,9 @@ export function AssetUploadManager({
                   onClick={() => handleDownload(a)}
                   className="btn btn-secondary"
                   style={{ fontSize: '0.75rem', padding: '0.25rem 0.6rem' }}
-                  title="Open / Download asset"
+                  title={a.asset_type === 'external_link' ? 'Open Google Drive link' : 'Open / Download asset'}
                 >
-                  VIEW ↗
+                  {a.asset_type === 'external_link' ? 'OPEN DRIVE ↗' : 'VIEW ↗'}
                 </button>
                 {effectiveCanDelete && (
                   <button
