@@ -217,3 +217,104 @@ export function validatePublishedUrl(
 
   return { ok: true, url: parsed.toString() };
 }
+
+export function parseOptionalNonNegativeMetric(
+  raw: string,
+  options: { integer?: boolean; label?: string } = {}
+): { ok: true; value: number | null } | { ok: false; error: string } {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) {
+    return { ok: true, value: null };
+  }
+  const num = Number(trimmed);
+  const label = options.label || 'Metric';
+  if (!Number.isFinite(num) || num < 0) {
+    return { ok: false, error: `${label} must be a non-negative number.` };
+  }
+  if (options.integer !== false && !Number.isInteger(num)) {
+    return { ok: false, error: `${label} must be a whole number.` };
+  }
+  return { ok: true, value: options.integer === false ? Math.round(num * 100) / 100 : num };
+}
+
+export type MetricSnapshotInput = {
+  views: number | null;
+  reach: number | null;
+  likes: number | null;
+  commentsCount: number | null;
+  shares: number | null;
+  saves: number | null;
+  profileVisits: number | null;
+  follows: number | null;
+  linkClicks: number | null;
+  avgWatchTimeSec: number | null;
+  notes?: string | null;
+};
+
+export function buildMetricSnapshotInput(rawFields: {
+  views?: string;
+  reach?: string;
+  likes?: string;
+  commentsCount?: string;
+  shares?: string;
+  saves?: string;
+  profileVisits?: string;
+  follows?: string;
+  linkClicks?: string;
+  avgWatchTimeSec?: string;
+  notes?: string;
+}): { ok: true; data: MetricSnapshotInput } | { ok: false; error: string } {
+  const checks = {
+    views: parseOptionalNonNegativeMetric(rawFields.views || '', { integer: true, label: 'Views' }),
+    reach: parseOptionalNonNegativeMetric(rawFields.reach || '', { integer: true, label: 'Reach' }),
+    likes: parseOptionalNonNegativeMetric(rawFields.likes || '', { integer: true, label: 'Likes' }),
+    commentsCount: parseOptionalNonNegativeMetric(rawFields.commentsCount || '', { integer: true, label: 'Comments' }),
+    shares: parseOptionalNonNegativeMetric(rawFields.shares || '', { integer: true, label: 'Shares' }),
+    saves: parseOptionalNonNegativeMetric(rawFields.saves || '', { integer: true, label: 'Saves' }),
+    profileVisits: parseOptionalNonNegativeMetric(rawFields.profileVisits || '', { integer: true, label: 'Profile Visits' }),
+    follows: parseOptionalNonNegativeMetric(rawFields.follows || '', { integer: true, label: 'Follows' }),
+    linkClicks: parseOptionalNonNegativeMetric(rawFields.linkClicks || '', { integer: true, label: 'Link Clicks' }),
+    avgWatchTimeSec: parseOptionalNonNegativeMetric(rawFields.avgWatchTimeSec || '', { integer: false, label: 'Avg Watch Time (s)' }),
+  };
+
+  for (const res of Object.values(checks)) {
+    if (!res.ok) return res;
+  }
+
+  const data: MetricSnapshotInput = {
+    views: checks.views.ok ? checks.views.value : null,
+    reach: checks.reach.ok ? checks.reach.value : null,
+    likes: checks.likes.ok ? checks.likes.value : null,
+    commentsCount: checks.commentsCount.ok ? checks.commentsCount.value : null,
+    shares: checks.shares.ok ? checks.shares.value : null,
+    saves: checks.saves.ok ? checks.saves.value : null,
+    profileVisits: checks.profileVisits.ok ? checks.profileVisits.value : null,
+    follows: checks.follows.ok ? checks.follows.value : null,
+    linkClicks: checks.linkClicks.ok ? checks.linkClicks.value : null,
+    avgWatchTimeSec: checks.avgWatchTimeSec.ok ? checks.avgWatchTimeSec.value : null,
+    notes: rawFields.notes?.trim() || null,
+  };
+
+  const hasAny =
+    data.views !== null ||
+    data.reach !== null ||
+    data.likes !== null ||
+    data.commentsCount !== null ||
+    data.shares !== null ||
+    data.saves !== null ||
+    data.profileVisits !== null ||
+    data.follows !== null ||
+    data.linkClicks !== null ||
+    data.avgWatchTimeSec !== null;
+
+  if (!hasAny) {
+    return { ok: false, error: 'Enter at least one metric value before saving a snapshot.' };
+  }
+
+  return { ok: true, data };
+}
+
+export function formatMetricValue(value: number | null | undefined, suffix = ''): string {
+  if (value === null || value === undefined) return '—';
+  return `${value.toLocaleString('en-US')}${suffix}`;
+}

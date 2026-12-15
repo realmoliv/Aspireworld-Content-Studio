@@ -75,6 +75,27 @@ export type CaseStudy = {
   updatedAt: string;
 };
 
+export type MetricSnapshotSource = 'manual' | 'meta_graph_api';
+
+export type ItemMetricSnapshot = {
+  id: string;
+  itemId: string;
+  source: MetricSnapshotSource;
+  capturedAt: string;
+  capturedBy?: string | null;
+  notes?: string | null;
+  views: number | null;
+  reach: number | null;
+  likes: number | null;
+  commentsCount: number | null;
+  shares: number | null;
+  saves: number | null;
+  profileVisits: number | null;
+  follows: number | null;
+  linkClicks: number | null;
+  avgWatchTimeSec: number | null;
+};
+
 export type Copywriting = {
   onScreen: string;
   caption: string;
@@ -198,6 +219,7 @@ export type Item = {
   publishedUrl?: string | null;
   urlHistory?: UrlHistoryEntry[];
   caseStudy?: CaseStudy | null;
+  metricSnapshots?: ItemMetricSnapshot[];
 };
 
 export type LeadStatus =

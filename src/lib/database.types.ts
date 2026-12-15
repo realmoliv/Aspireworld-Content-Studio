@@ -332,6 +332,63 @@ export interface Database {
         };
         Relationships: [];
       };
+      item_metric_snapshots: {
+        Row: {
+          id: string;
+          item_id: string;
+          source: 'manual' | 'meta_graph_api';
+          captured_at: string;
+          captured_by: string | null;
+          notes: string | null;
+          views: number | null;
+          reach: number | null;
+          likes: number | null;
+          comments_count: number | null;
+          shares: number | null;
+          saves: number | null;
+          profile_visits: number | null;
+          follows: number | null;
+          link_clicks: number | null;
+          avg_watch_time_sec: number | null;
+        };
+        Insert: {
+          id?: string;
+          item_id: string;
+          source?: 'manual' | 'meta_graph_api';
+          captured_at?: string;
+          captured_by?: string | null;
+          notes?: string | null;
+          views?: number | null;
+          reach?: number | null;
+          likes?: number | null;
+          comments_count?: number | null;
+          shares?: number | null;
+          saves?: number | null;
+          profile_visits?: number | null;
+          follows?: number | null;
+          link_clicks?: number | null;
+          avg_watch_time_sec?: number | null;
+        };
+        Update: {
+          id?: string;
+          item_id?: string;
+          source?: 'manual' | 'meta_graph_api';
+          captured_at?: string;
+          captured_by?: string | null;
+          notes?: string | null;
+          views?: number | null;
+          reach?: number | null;
+          likes?: number | null;
+          comments_count?: number | null;
+          shares?: number | null;
+          saves?: number | null;
+          profile_visits?: number | null;
+          follows?: number | null;
+          link_clicks?: number | null;
+          avg_watch_time_sec?: number | null;
+        };
+        Relationships: [];
+      };
       item_references: {
         Row: {
           id: string;

@@ -3,8 +3,8 @@ import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { uploadAssetFile, addExternalAssetLink, deleteAssetFile, getSignedAssetUrl, formatFileSize } from '@/lib/storage';
 import { getChecklistForType, defaultTeamMembers, getTeamMemberAvatar, savedReferences } from '@/constants';
 import type { Database } from '@/lib/database.types';
-import type { TeamMember, Lead, LeadActivity, CommentItem, ReferenceItem, ItemTask, ItemTaskStatus, ScheduleHistoryEntry, SchedulingMethod, UrlHistoryEntry, CaseStudy, CaseStudyStatus } from '@/types';
-import { doesContentTypeRequirePublishedUrl, utcIsoToLocalDateTimeInZone, validatePublishedUrl } from '@/lib/publishing';
+import type { TeamMember, Lead, LeadActivity, CommentItem, ReferenceItem, ItemTask, ItemTaskStatus, ScheduleHistoryEntry, SchedulingMethod, UrlHistoryEntry, CaseStudy, CaseStudyStatus, ItemMetricSnapshot } from '@/types';
+import { doesContentTypeRequirePublishedUrl, utcIsoToLocalDateTimeInZone, validatePublishedUrl, type MetricSnapshotInput } from '@/lib/publishing';
 import { getLocalTodayDate, validateNewLeadForm, type NewLeadInput } from '@/lib/leadValidation';
 import {
   createLatestRequestGuard,
@@ -132,6 +132,7 @@ export type Item = {
   publishedUrl?: string | null;
   urlHistory?: UrlHistoryEntry[];
   caseStudy?: CaseStudy | null;
+  metricSnapshots?: ItemMetricSnapshot[];
 };
 
 export const specMap: Record<string, string[]> = {
@@ -388,6 +389,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     item_schedule_history(*),
     item_url_history(*),
     case_studies(*),
+    item_metric_snapshots(*),
     item_comments(
       id,
       item_id,
@@ -546,6 +548,26 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
           updatedAt: cs.updated_at,
         };
       })(),
+      metricSnapshots: (row.item_metric_snapshots || [])
+        .sort((a: any, b: any) => new Date(b.captured_at).getTime() - new Date(a.captured_at).getTime())
+        .map((m: any) => ({
+          id: m.id,
+          itemId: m.item_id,
+          source: (m.source || 'manual') as 'manual' | 'meta_graph_api',
+          capturedAt: m.captured_at,
+          capturedBy: m.captured_by ?? null,
+          notes: m.notes ?? null,
+          views: m.views ?? null,
+          reach: m.reach ?? null,
+          likes: m.likes ?? null,
+          commentsCount: m.comments_count ?? null,
+          shares: m.shares ?? null,
+          saves: m.saves ?? null,
+          profileVisits: m.profile_visits ?? null,
+          follows: m.follows ?? null,
+          linkClicks: m.link_clicks ?? null,
+          avgWatchTimeSec: m.avg_watch_time_sec !== null && m.avg_watch_time_sec !== undefined ? Number(m.avg_watch_time_sec) : null,
+        })),
     };
   }, []);
 
@@ -2147,6 +2169,80 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         );
       if (csErr) throw csErr;
       await fetchItems();
+    },
+    addMetricSnapshot: async (itemId: string, input: MetricSnapshotInput) => {
+      if (!isSupabaseConfigured) {
+        const snap: ItemMetricSnapshot = {
+          id: `snap-${Date.now()}`,
+          itemId,
+          source: 'manual',
+          capturedAt: new Date().toISOString(),
+          capturedBy: null,
+          notes: input.notes ?? null,
+          views: input.views,
+          reach: input.reach,
+          likes: input.likes,
+          commentsCount: input.commentsCount,
+          shares: input.shares,
+          saves: input.saves,
+          profileVisits: input.profileVisits,
+          follows: input.follows,
+          linkClicks: input.linkClicks,
+          avgWatchTimeSec: input.avgWatchTimeSec,
+        };
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === itemId
+              ? { ...it, metricSnapshots: [snap, ...(it.metricSnapshots || [])] }
+              : it
+          )
+        );
+        return snap;
+      }
+      const { data: userRes } = await supabase.auth.getUser();
+      const { data, error: snapErr } = await supabase
+        .from('item_metric_snapshots')
+        .insert({
+          item_id: itemId,
+          source: 'manual',
+          captured_by: userRes.user?.id ?? null,
+          notes: input.notes ?? null,
+          views: input.views,
+          reach: input.reach,
+          likes: input.likes,
+          comments_count: input.commentsCount,
+          shares: input.shares,
+          saves: input.saves,
+          profile_visits: input.profileVisits,
+          follows: input.follows,
+          link_clicks: input.linkClicks,
+          avg_watch_time_sec: input.avgWatchTimeSec,
+        })
+        .select('*')
+        .single();
+      if (snapErr) throw snapErr;
+      await fetchItems();
+      return {
+        id: data.id,
+        itemId: data.item_id,
+        source: data.source as 'manual' | 'meta_graph_api',
+        capturedAt: data.captured_at,
+        capturedBy: data.captured_by ?? null,
+        notes: data.notes ?? null,
+        views: data.views ?? null,
+        reach: data.reach ?? null,
+        likes: data.likes ?? null,
+        commentsCount: data.comments_count ?? null,
+        shares: data.shares ?? null,
+        saves: data.saves ?? null,
+        profileVisits: data.profile_visits ?? null,
+        follows: data.follows ?? null,
+        linkClicks: data.link_clicks ?? null,
+        avgWatchTimeSec:
+          data.avg_watch_time_sec !== null && data.avg_watch_time_sec !== undefined
+            ? Number(data.avg_watch_time_sec)
+            : null,
+      } satisfies ItemMetricSnapshot;
     },
     updateCopy,
     createItem,

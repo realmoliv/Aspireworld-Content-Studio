@@ -3,13 +3,16 @@ import type { Item, ContentType, Pillar, TeamMember, CommentItem, ReferenceItem,
 import {
   COMMON_TIMEZONES,
   SCHEDULING_METHODS,
+  buildMetricSnapshotInput,
   canTransitionItemToReviewOrApproved,
   doesContentTypeRequirePublishedUrl,
+  formatMetricValue,
   formatScheduledDateTime,
   isAwaitingPublicationConfirmation,
   localDateTimeInZoneToUtcIso,
   utcIsoToLocalDateTimeInZone,
   validatePublishedUrl,
+  type MetricSnapshotInput,
 } from '@/lib/publishing';
 import { Button, Field, Input, Textarea, Select, Pill, Avatar } from '@/components/ui';
 import { AssetUploadManager } from '@/components/AssetUploadManager';
@@ -121,6 +124,7 @@ interface DetailDrawerProps {
     outcomeSummary: string;
     status: CaseStudyStatus;
   }) => Promise<void>;
+  onAddMetricSnapshot?: (input: MetricSnapshotInput) => Promise<any>;
   onAddComment?: (
     text: string,
     selectedMentions?: SelectedMention[]
@@ -198,6 +202,7 @@ export function DetailDrawer({
   onConfirmPublication,
   onUpdatePublishedUrl,
   onUpsertCaseStudy,
+  onAddMetricSnapshot,
   onAddComment,
   onEditComment,
   onDeleteComment,
@@ -358,6 +363,23 @@ export function DetailDrawer({
   const [csStatus, setCsStatus] = useState<CaseStudyStatus>(item.caseStudy?.status || 'draft');
   const [csBusy, setCsBusy] = useState(false);
 
+  // Phase 4: Manual Analytics Snapshot local state
+  const [metricFields, setMetricFields] = useState({
+    views: '',
+    reach: '',
+    likes: '',
+    commentsCount: '',
+    shares: '',
+    saves: '',
+    profileVisits: '',
+    follows: '',
+    linkClicks: '',
+    avgWatchTimeSec: '',
+    notes: '',
+  });
+  const [metricBusy, setMetricBusy] = useState(false);
+  const [metricError, setMetricError] = useState<string | null>(null);
+
   useEffect(() => {
     const tz = item.scheduledTimezone || 'Asia/Kolkata';
     const local = item.scheduledAt
@@ -386,6 +408,20 @@ export function DetailDrawer({
     setCsExecution(item.caseStudy?.execution || '');
     setCsOutcome(item.caseStudy?.outcomeSummary || '');
     setCsStatus(item.caseStudy?.status || 'draft');
+    setMetricFields({
+      views: '',
+      reach: '',
+      likes: '',
+      commentsCount: '',
+      shares: '',
+      saves: '',
+      profileVisits: '',
+      follows: '',
+      linkClicks: '',
+      avgWatchTimeSec: '',
+      notes: '',
+    });
+    setMetricError(null);
   }, [item.id, item.scheduledAt, item.scheduledTimezone, item.schedulingMethod, item.publisherId, item.publishedUrl, item.caseStudy]);
 
   const taskReadiness = canTransitionItemToReviewOrApproved(item.tasks || [], {
@@ -1447,6 +1483,109 @@ export function DetailDrawer({
                       </div>
                     )}
                   </div>
+                </div>
+              )}
+
+              {/* Phase 4: Manual Analytics Snapshots (append-only, NULL-preserving) */}
+              {item.status === 'Posted' && (
+                <div className="spec-block" style={{ marginTop: '14px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <div>
+                      <span className="eyebrow">PERFORMANCE ANALYTICS</span>
+                      <h3>METRIC SNAPSHOTS ({(item.metricSnapshots || []).length})</h3>
+                    </div>
+                    <Pill>NULL-SAFE</Pill>
+                  </div>
+
+                  {(item.metricSnapshots || []).length > 0 && (() => {
+                    const latest = (item.metricSnapshots || [])[0];
+                    return (
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: '6px', marginTop: '8px', padding: '8px', background: 'var(--surface-2)', border: '1px solid var(--line)', borderRadius: '4px' }}>
+                        <div><small className="muted">VIEWS</small><div><strong>{formatMetricValue(latest.views)}</strong></div></div>
+                        <div><small className="muted">REACH</small><div><strong>{formatMetricValue(latest.reach)}</strong></div></div>
+                        <div><small className="muted">LIKES</small><div><strong>{formatMetricValue(latest.likes)}</strong></div></div>
+                        <div><small className="muted">COMMENTS</small><div><strong>{formatMetricValue(latest.commentsCount)}</strong></div></div>
+                        <div><small className="muted">SHARES</small><div><strong>{formatMetricValue(latest.shares)}</strong></div></div>
+                        <div><small className="muted">SAVES</small><div><strong>{formatMetricValue(latest.saves)}</strong></div></div>
+                        <div><small className="muted">PROFILE VISITS</small><div><strong>{formatMetricValue(latest.profileVisits)}</strong></div></div>
+                        <div><small className="muted">FOLLOWS</small><div><strong>{formatMetricValue(latest.follows)}</strong></div></div>
+                        <div><small className="muted">LINK CLICKS</small><div><strong>{formatMetricValue(latest.linkClicks)}</strong></div></div>
+                        <div><small className="muted">AVG WATCH</small><div><strong>{formatMetricValue(latest.avgWatchTimeSec, 's')}</strong></div></div>
+                      </div>
+                    );
+                  })()}
+
+                  {canWrite && onAddMetricSnapshot && (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '6px', marginTop: '10px' }}>
+                      <Field label="VIEWS"><Input aria-label="Metric Views" placeholder="—" value={metricFields.views} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, views: e.target.value }))} /></Field>
+                      <Field label="REACH"><Input aria-label="Metric Reach" placeholder="—" value={metricFields.reach} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, reach: e.target.value }))} /></Field>
+                      <Field label="LIKES"><Input aria-label="Metric Likes" placeholder="—" value={metricFields.likes} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, likes: e.target.value }))} /></Field>
+                      <Field label="COMMENTS"><Input aria-label="Metric Comments" placeholder="—" value={metricFields.commentsCount} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, commentsCount: e.target.value }))} /></Field>
+                      <Field label="SHARES"><Input aria-label="Metric Shares" placeholder="—" value={metricFields.shares} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, shares: e.target.value }))} /></Field>
+                      <Field label="SAVES"><Input aria-label="Metric Saves" placeholder="—" value={metricFields.saves} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, saves: e.target.value }))} /></Field>
+                      <Field label="PROFILE VISITS"><Input aria-label="Metric Profile Visits" placeholder="—" value={metricFields.profileVisits} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, profileVisits: e.target.value }))} /></Field>
+                      <Field label="FOLLOWS"><Input aria-label="Metric Follows" placeholder="—" value={metricFields.follows} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, follows: e.target.value }))} /></Field>
+                      <Field label="LINK CLICKS"><Input aria-label="Metric Link Clicks" placeholder="—" value={metricFields.linkClicks} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, linkClicks: e.target.value }))} /></Field>
+                      <Field label="AVG WATCH (S)"><Input aria-label="Metric Avg Watch Time" placeholder="—" value={metricFields.avgWatchTimeSec} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, avgWatchTimeSec: e.target.value }))} /></Field>
+                      <Field label="SNAPSHOT NOTE" className="span-2">
+                        <Input placeholder="Optional note (e.g. 48h post-publish check)" value={metricFields.notes} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, notes: e.target.value }))} />
+                      </Field>
+                      {metricError && (
+                        <div style={{ gridColumn: '1 / -1', color: 'var(--red)', fontSize: '0.78rem' }}>{metricError}</div>
+                      )}
+                      <div style={{ gridColumn: '1 / -1' }}>
+                        <Button
+                          type="button"
+                          variant="primary"
+                          disabled={metricBusy}
+                          onClick={async () => {
+                            setMetricError(null);
+                            const parsed = buildMetricSnapshotInput(metricFields);
+                            if (!parsed.ok) {
+                              setMetricError(parsed.error);
+                              return;
+                            }
+                            setMetricBusy(true);
+                            try {
+                              await onAddMetricSnapshot(parsed.data);
+                              setMetricFields({
+                                views: '',
+                                reach: '',
+                                likes: '',
+                                commentsCount: '',
+                                shares: '',
+                                saves: '',
+                                profileVisits: '',
+                                follows: '',
+                                linkClicks: '',
+                                avgWatchTimeSec: '',
+                                notes: '',
+                              });
+                              setToast('Metric snapshot saved.');
+                            } catch (err: any) {
+                              setMetricError(err?.message || 'Unable to save metric snapshot.');
+                            } finally {
+                              setMetricBusy(false);
+                            }
+                          }}
+                        >
+                          {metricBusy ? 'SAVING...' : 'SAVE METRIC SNAPSHOT'}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {(item.metricSnapshots || []).length > 0 && (
+                    <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                      <span className="eyebrow">SNAPSHOT HISTORY</span>
+                      {(item.metricSnapshots || []).map((s) => (
+                        <div key={s.id} style={{ fontSize: '0.76rem', color: 'var(--grey)' }}>
+                          {formatScheduledDateTime(s.capturedAt, item.scheduledTimezone || 'Asia/Kolkata')} · {s.source.toUpperCase()} · Views {formatMetricValue(s.views)} · Reach {formatMetricValue(s.reach)} · Likes {formatMetricValue(s.likes)}
+                          {s.notes ? ` — "${s.notes}"` : ''}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 
