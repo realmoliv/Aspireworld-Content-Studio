@@ -20,4 +20,4 @@ WHERE id = '13bc7bb0-38bb-4231-bbb1-3de256919a28'::uuid;
 
 UPDATE public.profiles
 SET avatar_url = '/avatars/Sanchit.jpg'
-WHERE id = 'a4c145b3-08a8-4792-a105-c10432e58c6'::uuid;
+WHERE id = 'a4c145b3-08a8-4792-a105-c10432e258c6'::uuid;

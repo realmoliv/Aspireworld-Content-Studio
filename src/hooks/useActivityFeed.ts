@@ -21,10 +21,10 @@ const ACTIVITY_PAGE_SIZE = 20;
 
 export type ActivityFeedStatus = 'loading' | FetchClassification;
 
-const DEMO_ACTIVITY_EVENTS: ActivityEventRecord[] = [
+export const DEMO_ACTIVITY_EVENTS: ActivityEventRecord[] = [
   {
     id: 'demo-act-1',
-    event_type: 'item_status_changed',
+    event_type: 'status_changed',
     entity_type: 'item',
     entity_id: 'demo-1',
     actor_id: 'tm_avani',
@@ -270,9 +270,22 @@ export function useActivityFeed(
   const recoverRef = useRef(recoverAfterDisconnect);
   recoverRef.current = recoverAfterDisconnect;
 
+  const prevViewerIdRef = useRef<string | null>(viewerId);
+
   useEffect(() => {
+    if (prevViewerIdRef.current !== viewerId) {
+      prevViewerIdRef.current = viewerId;
+      const reset: ActivityFeedFilters = {
+        actorId: 'ALL',
+        eventType: 'ALL',
+        entityType: 'ALL',
+      };
+      filtersRef.current = reset;
+      setFilters(reset);
+      return;
+    }
     void refresh();
-  }, [refresh]);
+  }, [viewerId, refresh]);
 
   // Single deduplicated Realtime subscription with reconnect recovery, cleaned up on unmount.
   useEffect(() => {
@@ -294,10 +307,17 @@ export function useActivityFeed(
         (payload) => {
           const incoming = payload.new as ActivityEventRecord | undefined;
           if (!incoming || !mountedRef.current) return;
-          setEvents((prev) =>
-            prependRealtimeActivityEvent(prev, incoming, isReviewer, filtersRef.current)
+          const nextEvents = prependRealtimeActivityEvent(
+            eventsRef.current,
+            incoming,
+            isReviewer,
+            filtersRef.current
           );
-          setStatus('ok');
+          if (nextEvents !== eventsRef.current) {
+            eventsRef.current = nextEvents;
+            setEvents(nextEvents);
+            setStatus('ok');
+          }
         }
       )
       .subscribe((status) => {

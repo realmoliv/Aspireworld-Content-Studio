@@ -227,3 +227,109 @@ export function canAccessRoute(
 
   return true;
 }
+
+export const PASSWORD_MIN_LENGTH = 8;
+export const PASSWORD_RESET_PATH = '/reset-password';
+export const NEUTRAL_PASSWORD_RESET_MESSAGE =
+  'If an account exists for that email, a password reset link has been sent.';
+
+const SIMPLE_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function isPasswordRecoveryPath(pathname: string): boolean {
+  const cleanPath = (pathname || '/').split('?')[0].split('#')[0].trim().toLowerCase();
+  const normalized = cleanPath.length > 1 ? cleanPath.replace(/\/+$/, '') : cleanPath;
+  return normalized === PASSWORD_RESET_PATH;
+}
+
+export function buildPasswordResetRedirectUrl(origin: string): string {
+  const cleanOrigin = (origin || '').trim().replace(/\/+$/, '');
+  return cleanOrigin ? `${cleanOrigin}${PASSWORD_RESET_PATH}` : PASSWORD_RESET_PATH;
+}
+
+export function validateEmailInput(
+  email: string
+): { ok: true; email: string } | { ok: false; error: string } {
+  const trimmed = (email || '').trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Email address is required.' };
+  }
+  if (!SIMPLE_EMAIL_REGEX.test(trimmed)) {
+    return { ok: false, error: 'Please enter a valid email address.' };
+  }
+  return { ok: true, email: trimmed };
+}
+
+export function validatePasswordPair(
+  password: string,
+  confirmPassword: string,
+  minLength: number = PASSWORD_MIN_LENGTH
+): { ok: true } | { ok: false; error: string } {
+  if (!password) {
+    return { ok: false, error: 'New password is required.' };
+  }
+  if (password.length < minLength) {
+    return {
+      ok: false,
+      error: `Password must be at least ${minLength} characters long.`,
+    };
+  }
+  if (!confirmPassword) {
+    return { ok: false, error: 'Please confirm your new password.' };
+  }
+  if (password !== confirmPassword) {
+    return { ok: false, error: 'Passwords do not match.' };
+  }
+  return { ok: true };
+}
+
+export interface RecoveryCallbackInfo {
+  isRecoveryCallback: boolean;
+  hasError: boolean;
+  errorMessage: string | null;
+}
+
+/**
+ * Inspect URL search/hash parameters for Supabase recovery callbacks or errors
+ * (e.g. expired or invalid recovery links) without exposing raw token values.
+ */
+export function parseRecoveryCallbackParams(
+  search: string = '',
+  hash: string = ''
+): RecoveryCallbackInfo {
+  const cleanSearch = search.startsWith('?') ? search.slice(1) : search;
+  const cleanHash = hash.startsWith('#') ? hash.slice(1) : hash;
+  const searchParams = new URLSearchParams(cleanSearch);
+  const hashParams = new URLSearchParams(cleanHash);
+
+  const errorCode =
+    hashParams.get('error_code') || searchParams.get('error_code') || '';
+  const error = hashParams.get('error') || searchParams.get('error') || '';
+  const errorDescription =
+    hashParams.get('error_description') || searchParams.get('error_description') || '';
+
+  const type = hashParams.get('type') || searchParams.get('type') || '';
+  const hasCode = Boolean(searchParams.get('code'));
+  const isRecoveryCallback = type === 'recovery' || hasCode;
+
+  if (error || errorCode || errorDescription) {
+    const normalized = `${errorCode} ${error} ${errorDescription}`.toLowerCase();
+    const isExpiredOrInvalid =
+      normalized.includes('expired') ||
+      normalized.includes('otp_expired') ||
+      normalized.includes('invalid') ||
+      normalized.includes('access_denied');
+    return {
+      isRecoveryCallback: true,
+      hasError: true,
+      errorMessage: isExpiredOrInvalid
+        ? 'This password reset link is invalid or has expired. Please request a new reset link.'
+        : errorDescription || 'Unable to verify your password reset link. Please request a new one.',
+    };
+  }
+
+  return {
+    isRecoveryCallback,
+    hasError: false,
+    errorMessage: null,
+  };
+}

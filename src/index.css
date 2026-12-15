@@ -1515,7 +1515,7 @@ td .input:focus {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: calc(100% + 4px);
+  top: calc(100% + 4px);
   max-height: 180px;
   overflow-y: auto;
   background: var(--surface);
@@ -1525,6 +1525,14 @@ td .input:focus {
   z-index: 30;
   display: flex;
   flex-direction: column;
+}
+.mention-popover-up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+.mention-popover-down {
+  top: calc(100% + 4px);
+  bottom: auto;
 }
 .mention-option {
   width: 100%;

@@ -456,13 +456,14 @@ export function DetailDrawer({
                     )
                   ).length
                 : 0;
+            const tabLabel = x === 'review' ? 'REVIEW & COMMENTS' : x.toUpperCase();
             return (
               <button
                 key={x}
                 className={tab === x ? 'active' : ''}
                 onClick={() => setTab(x)}
               >
-                {x.toUpperCase()}
+                {tabLabel}
                 {showDelayBadge ? ` (${delayCount || '!'})` : ''}
                 {unackChangeCount > 0 ? ` (${unackChangeCount})` : ''}
               </button>

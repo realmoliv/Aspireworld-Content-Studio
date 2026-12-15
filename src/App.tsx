@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth, canAccessRoute } from '@/hooks/useAuth';
+import { isPasswordRecoveryPath, parseRecoveryCallbackParams } from '@/lib/auth';
 import { useContentStudio, getLeadMetaCache } from '@/hooks/useContentStudio';
 import { useTheme } from '@/hooks/useTheme';
 import { AuthView } from '@/components/AuthView';
@@ -55,6 +56,9 @@ function ContentStudioApp() {
     canAccessLeads,
     isAdmin,
     loading: authLoading,
+    isPasswordRecovery,
+    clearPasswordRecovery,
+    updateUserPassword,
   } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const studio = useContentStudio(user?.id, {
@@ -498,6 +502,24 @@ function ContentStudioApp() {
           Loading Content Studio...
         </p>
       </div>
+    );
+  }
+
+  const recoveryCallback = parseRecoveryCallbackParams(location.search, location.hash);
+  const onResetPasswordRoute = isPasswordRecoveryPath(location.pathname);
+
+  if (isSupabaseConfigured && (isPasswordRecovery || recoveryCallback.hasError || (onResetPasswordRoute && !user))) {
+    return (
+      <AuthView
+        initialMode="recovery"
+        hasRecoverySession={Boolean(user && isPasswordRecovery)}
+        recoveryCallbackError={recoveryCallback.errorMessage}
+        onUpdatePassword={updateUserPassword}
+        onExitRecovery={() => {
+          clearPasswordRecovery();
+          navigate(user ? '/calendar' : '/', { replace: true });
+        }}
+      />
     );
   }
 
