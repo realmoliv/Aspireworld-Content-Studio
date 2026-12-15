@@ -7,7 +7,9 @@ export type Status =
   | 'In Review'
   | 'Approved'
   | 'Scheduled'
-  | 'Posted';
+  | 'Posted'
+  | 'Publishing Failed'
+  | 'Cancelled';
 
 export type Pillar = 'Proof' | 'Behind the Scenes' | 'Value' | 'People' | 'Offer' | 'Festive';
 
@@ -17,7 +19,37 @@ export type ContentType =
   | 'Carousel'
   | 'Story'
   | 'Story series'
-  | 'Festival Creative';
+  | 'Festival Creative'
+  | 'Feed Video'
+  | 'UGC Video'
+  | (string & {});
+
+export type SchedulingMethod = 'meta_business_suite' | 'external_scheduler' | 'manual' | 'studio_api';
+export type ItemTaskStatus = 'pending' | 'in_progress' | 'done' | 'skipped';
+
+export type ItemTask = {
+  id: string;
+  itemId: string;
+  roleLabel: string;
+  assigneeId?: string | null;
+  status: ItemTaskStatus;
+  isRequired: boolean;
+  sortOrder?: number;
+  updatedBy?: string | null;
+  updatedAt?: string;
+};
+
+export type ScheduleHistoryEntry = {
+  id: string;
+  itemId: string;
+  scheduledAt: string;
+  scheduledTimezone: string;
+  schedulingMethod: SchedulingMethod;
+  publisherId?: string | null;
+  reason?: string | null;
+  actorId?: string | null;
+  createdAt: string;
+};
 
 export type Copywriting = {
   onScreen: string;
@@ -130,6 +162,13 @@ export type Item = {
   revisionCount?: number;
   needsDelayExplanation?: boolean;
   latestDelayReason?: string | null;
+  scheduledAt?: string | null;
+  scheduledTimezone?: string;
+  schedulingMethod?: SchedulingMethod | null;
+  publisherId?: string | null;
+  publishingFailureReason?: string | null;
+  tasks?: ItemTask[];
+  scheduleHistory?: ScheduleHistoryEntry[];
 };
 
 export type LeadStatus =

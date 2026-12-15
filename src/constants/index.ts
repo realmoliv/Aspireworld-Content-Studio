@@ -53,6 +53,7 @@ export const statuses: Status[] = [
   'Approved',
   'Scheduled',
   'Posted',
+  'Publishing Failed',
 ];
 
 export const pillars: Pillar[] = [
@@ -71,6 +72,8 @@ export const types: ContentType[] = [
   'Story',
   'Story series',
   'Festival Creative',
+  'Feed Video',
+  'UGC Video',
 ];
 
 export const checklistMap: Record<ContentType, string[]> = {
@@ -124,6 +127,16 @@ export const checklistMap: Record<ContentType, string[]> = {
     'Warm, inclusive community-focused caption copy',
     'Festive / occasion-specific trending hashtags included',
   ],
+  'Feed Video': [
+    'Hook in first 3 seconds (visual or spoken clarity)',
+    '4:5 or 16:9 framing verified with legible captions',
+    'Clear value takeaway and direct CTA in caption',
+  ],
+  'UGC Video': [
+    'Authentic creator-style opening without heavy branding',
+    'Natural pacing with clear product/service proof',
+    'Audio clarity and burned-in captions verified',
+  ],
 };
 
 export function getChecklistForType(type: ContentType): string[] {
@@ -157,6 +170,8 @@ export const specMap: Record<string, string[]> = {
     'WhatsApp-share version',
     'Keep key content centered',
   ],
+  'Feed Video': ['1080 × 1350', '4:5', 'Burned-in captions', 'Hook in first 3 seconds'],
+  'UGC Video': ['1080 × 1920', '9:16', 'Natural creator framing', 'Burned-in captions'],
 };
 
 export const templates: [string, ContentType, string][] = [

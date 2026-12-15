@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Button, Pill, SectionTitle, Select } from '@/components/ui';
 import type { Item, TeamMember } from '@/types';
 import { getItemDelayBadge } from '@/lib/accountability';
+import { isAwaitingPublicationConfirmation } from '@/lib/publishing';
 import { toKolkataDate } from '@/lib/performance';
 import {
   resolveEffectiveTeammateId,
@@ -123,6 +124,7 @@ export function MyWorkView({
               </div>
               <div className="g6-item-tags">
                 <Pill>{item.status.toUpperCase()}</Pill>
+                {isAwaitingPublicationConfirmation(item) && <Pill>AWAIT CONFIRM</Pill>}
                 {delayBadge && (
                   <span className={`delay-indicator-badge delay-indicator-${delayBadge.toLowerCase()}`}>
                     {delayBadge}

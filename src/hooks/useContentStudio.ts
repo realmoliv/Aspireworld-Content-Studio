@@ -3,7 +3,8 @@ import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { uploadAssetFile, addExternalAssetLink, deleteAssetFile, getSignedAssetUrl, formatFileSize } from '@/lib/storage';
 import { getChecklistForType, defaultTeamMembers, getTeamMemberAvatar, savedReferences } from '@/constants';
 import type { Database } from '@/lib/database.types';
-import type { TeamMember, Lead, LeadActivity, CommentItem, ReferenceItem } from '@/types';
+import type { TeamMember, Lead, LeadActivity, CommentItem, ReferenceItem, ItemTask, ItemTaskStatus, ScheduleHistoryEntry, SchedulingMethod } from '@/types';
+import { utcIsoToLocalDateTimeInZone } from '@/lib/publishing';
 import { getLocalTodayDate, validateNewLeadForm, type NewLeadInput } from '@/lib/leadValidation';
 import {
   createLatestRequestGuard,
@@ -33,7 +34,9 @@ export type Status =
   | 'In Review'
   | 'Approved'
   | 'Scheduled'
-  | 'Posted';
+  | 'Posted'
+  | 'Publishing Failed'
+  | 'Cancelled';
 export type Pillar = 'Proof' | 'Behind the Scenes' | 'Value' | 'People' | 'Offer' | 'Festive';
 export type ContentType =
   | 'Reel'
@@ -41,7 +44,10 @@ export type ContentType =
   | 'Carousel'
   | 'Story'
   | 'Story series'
-  | 'Festival Creative';
+  | 'Festival Creative'
+  | 'Feed Video'
+  | 'UGC Video'
+  | (string & {});
 
 export type Item = {
   id: string;
@@ -114,6 +120,13 @@ export type Item = {
   }[];
   comments: CommentItem[];
   verifyDate?: boolean;
+  scheduledAt?: string | null;
+  scheduledTimezone?: string;
+  schedulingMethod?: SchedulingMethod | null;
+  publisherId?: string | null;
+  publishingFailureReason?: string | null;
+  tasks?: ItemTask[];
+  scheduleHistory?: ScheduleHistoryEntry[];
 };
 
 export const specMap: Record<string, string[]> = {
@@ -141,6 +154,8 @@ export const specMap: Record<string, string[]> = {
     'WhatsApp-share version',
     'Keep key content centered',
   ],
+  'Feed Video': ['1080 × 1350', '4:5', 'Burned-in captions', 'Hook in first 3 seconds'],
+  'UGC Video': ['1080 × 1920', '9:16', 'Natural creator framing', 'Burned-in captions'],
 };
 
 export const defaultChecklist = [
@@ -364,6 +379,8 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     item_shots(*),
     item_assets(*),
     item_checklist(*),
+    item_tasks(*),
+    item_schedule_history(*),
     item_comments(
       id,
       item_id,
@@ -462,6 +479,37 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         .sort((a: any, b: any) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
         .map((c: any) => mapCommentRowToCommentItem(c)),
       verifyDate: row.verify_date,
+      scheduledAt: row.scheduled_at ?? null,
+      scheduledTimezone: row.scheduled_timezone || 'Asia/Kolkata',
+      schedulingMethod: (row.scheduling_method as SchedulingMethod | null) ?? null,
+      publisherId: row.publisher_id ?? null,
+      publishingFailureReason: row.publishing_failure_reason ?? null,
+      tasks: (row.item_tasks || [])
+        .sort((a: any, b: any) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
+        .map((t: any) => ({
+          id: t.id,
+          itemId: t.item_id,
+          roleLabel: t.role_label,
+          assigneeId: t.assignee_id ?? null,
+          status: (t.status || 'pending') as ItemTaskStatus,
+          isRequired: Boolean(t.is_required),
+          sortOrder: Number(t.sort_order ?? 0),
+          updatedBy: t.updated_by ?? null,
+          updatedAt: t.updated_at,
+        })),
+      scheduleHistory: (row.item_schedule_history || [])
+        .sort((a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+        .map((h: any) => ({
+          id: h.id,
+          itemId: h.item_id,
+          scheduledAt: h.scheduled_at,
+          scheduledTimezone: h.scheduled_timezone,
+          schedulingMethod: h.scheduling_method as SchedulingMethod,
+          publisherId: h.publisher_id ?? null,
+          reason: h.reason ?? null,
+          actorId: h.actor_id ?? null,
+          createdAt: h.created_at,
+        })),
     };
   }, []);
 
@@ -1710,6 +1758,199 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         basePoints: Number(row?.base_points || 0),
         ontimePoints: Number(row?.ontime_points || 0),
       };
+    },
+    addItemTask: async (
+      itemId: string,
+      input: { roleLabel: string; assigneeId?: string | null; isRequired?: boolean }
+    ) => {
+      const roleLabel = input.roleLabel.trim();
+      if (!roleLabel) throw new Error('Role / task label is required.');
+      const nextSort = (items.find((i) => i.id === itemId)?.tasks?.length || 0) + 1;
+      if (!isSupabaseConfigured) {
+        const mockTask: ItemTask = {
+          id: `task-${Date.now()}`,
+          itemId,
+          roleLabel,
+          assigneeId: input.assigneeId || null,
+          status: 'pending',
+          isRequired: input.isRequired !== false,
+          sortOrder: nextSort,
+          updatedAt: new Date().toISOString(),
+        };
+        setItems((prev) =>
+          prev.map((it) => (it.id === itemId ? { ...it, tasks: [...(it.tasks || []), mockTask] } : it))
+        );
+        return mockTask;
+      }
+      const { data: userRes } = await supabase.auth.getUser();
+      const { data, error: insErr } = await supabase
+        .from('item_tasks')
+        .insert({
+          item_id: itemId,
+          role_label: roleLabel,
+          assignee_id: input.assigneeId || null,
+          status: 'pending',
+          is_required: input.isRequired !== false,
+          sort_order: nextSort,
+          updated_by: userRes.user?.id ?? null,
+        })
+        .select('*')
+        .single();
+      if (insErr) throw insErr;
+      await fetchItems();
+      return {
+        id: data.id,
+        itemId: data.item_id,
+        roleLabel: data.role_label,
+        assigneeId: data.assignee_id,
+        status: data.status as ItemTaskStatus,
+        isRequired: Boolean(data.is_required),
+        sortOrder: Number(data.sort_order ?? 0),
+        updatedBy: data.updated_by,
+        updatedAt: data.updated_at,
+      } satisfies ItemTask;
+    },
+    updateItemTask: async (
+      itemId: string,
+      taskId: string,
+      patch: { status?: ItemTaskStatus; assigneeId?: string | null; roleLabel?: string; isRequired?: boolean }
+    ) => {
+      if (!isSupabaseConfigured) {
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === itemId
+              ? {
+                  ...it,
+                  tasks: (it.tasks || []).map((t) =>
+                    t.id === taskId ? { ...t, ...patch, updatedAt: new Date().toISOString() } : t
+                  ),
+                }
+              : it
+          )
+        );
+        return;
+      }
+      const { data: userRes } = await supabase.auth.getUser();
+      const dbPatch: Database['public']['Tables']['item_tasks']['Update'] = {
+        updated_by: userRes.user?.id ?? null,
+        updated_at: new Date().toISOString(),
+      };
+      if (patch.status !== undefined) dbPatch.status = patch.status;
+      if (patch.assigneeId !== undefined) dbPatch.assignee_id = patch.assigneeId;
+      if (patch.roleLabel !== undefined) dbPatch.role_label = patch.roleLabel.trim();
+      if (patch.isRequired !== undefined) dbPatch.is_required = patch.isRequired;
+      const { error: updErr } = await supabase.from('item_tasks').update(dbPatch).eq('id', taskId);
+      if (updErr) throw updErr;
+      await fetchItems();
+    },
+    deleteItemTask: async (itemId: string, taskId: string) => {
+      if (!isSupabaseConfigured) {
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === itemId
+              ? { ...it, tasks: (it.tasks || []).filter((t) => t.id !== taskId) }
+              : it
+          )
+        );
+        return;
+      }
+      const { error: delErr } = await supabase.from('item_tasks').delete().eq('id', taskId);
+      if (delErr) throw delErr;
+      await fetchItems();
+    },
+    scheduleItem: async (
+      itemId: string,
+      input: {
+        scheduledAt: string;
+        scheduledTimezone: string;
+        schedulingMethod: SchedulingMethod;
+        publisherId?: string | null;
+        reason?: string;
+      }
+    ) => {
+      const localParts = utcIsoToLocalDateTimeInZone(input.scheduledAt, input.scheduledTimezone);
+      if (!isSupabaseConfigured) {
+        const histEntry: ScheduleHistoryEntry = {
+          id: `sched-${Date.now()}`,
+          itemId,
+          scheduledAt: input.scheduledAt,
+          scheduledTimezone: input.scheduledTimezone,
+          schedulingMethod: input.schedulingMethod,
+          publisherId: input.publisherId || null,
+          reason: input.reason?.trim() || null,
+          actorId: null,
+          createdAt: new Date().toISOString(),
+        };
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === itemId
+              ? {
+                  ...it,
+                  status: 'Scheduled',
+                  date: localParts.date || it.date,
+                  time: localParts.time || it.time,
+                  scheduledAt: input.scheduledAt,
+                  scheduledTimezone: input.scheduledTimezone,
+                  schedulingMethod: input.schedulingMethod,
+                  publisherId: input.publisherId || null,
+                  publishingFailureReason: null,
+                  scheduleHistory: [histEntry, ...(it.scheduleHistory || [])],
+                }
+              : it
+          )
+        );
+        return;
+      }
+      const { data: userRes } = await supabase.auth.getUser();
+      const { error: itemErr } = await supabase
+        .from('items')
+        .update({
+          status: 'Scheduled',
+          post_date: localParts.date || undefined,
+          post_time: localParts.time || undefined,
+          scheduled_at: input.scheduledAt,
+          scheduled_timezone: input.scheduledTimezone,
+          scheduling_method: input.schedulingMethod,
+          publisher_id: input.publisherId || null,
+          publishing_failure_reason: null,
+        })
+        .eq('id', itemId);
+      if (itemErr) throw itemErr;
+
+      const { error: histErr } = await supabase.from('item_schedule_history').insert({
+        item_id: itemId,
+        scheduled_at: input.scheduledAt,
+        scheduled_timezone: input.scheduledTimezone,
+        scheduling_method: input.schedulingMethod,
+        publisher_id: input.publisherId || null,
+        reason: input.reason?.trim() || null,
+        actor_id: userRes.user?.id ?? null,
+      });
+      if (histErr) throw histErr;
+      await fetchItems();
+    },
+    reportPublishingFailure: async (itemId: string, reason: string) => {
+      const cleanReason = reason.trim();
+      if (!cleanReason) throw new Error('Failure reason is required.');
+      if (!isSupabaseConfigured) {
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === itemId
+              ? { ...it, status: 'Publishing Failed', publishingFailureReason: cleanReason }
+              : it
+          )
+        );
+        return;
+      }
+      const { error: updErr } = await supabase
+        .from('items')
+        .update({
+          status: 'Publishing Failed',
+          publishing_failure_reason: cleanReason,
+        })
+        .eq('id', itemId);
+      if (updErr) throw updErr;
+      await fetchItems();
     },
     updateCopy,
     createItem,

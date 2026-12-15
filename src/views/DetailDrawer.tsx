@@ -1,5 +1,14 @@
 import { useState, useEffect, useRef } from 'react';
-import type { Item, ContentType, Pillar, TeamMember, CommentItem, ReferenceItem } from '@/types';
+import type { Item, ContentType, Pillar, TeamMember, CommentItem, ReferenceItem, ItemTaskStatus, SchedulingMethod } from '@/types';
+import {
+  COMMON_TIMEZONES,
+  SCHEDULING_METHODS,
+  canTransitionItemToReviewOrApproved,
+  formatScheduledDateTime,
+  isAwaitingPublicationConfirmation,
+  localDateTimeInZoneToUtcIso,
+  utcIsoToLocalDateTimeInZone,
+} from '@/lib/publishing';
 import { Button, Field, Input, Textarea, Select, Pill, Avatar } from '@/components/ui';
 import { AssetUploadManager } from '@/components/AssetUploadManager';
 import { MentionTextarea } from '@/components/MentionTextarea';
@@ -84,6 +93,20 @@ interface DetailDrawerProps {
   onAddExternalAsset?: (input: { url: string; label?: string; version: string }) => Promise<any>;
   onDeleteAsset?: (assetId: string, storagePath?: string | null) => Promise<void>;
   referenceLibrary?: ReferenceItem[];
+  onAddTask?: (input: { roleLabel: string; assigneeId?: string | null; isRequired?: boolean }) => Promise<any>;
+  onUpdateTask?: (
+    taskId: string,
+    patch: { status?: ItemTaskStatus; assigneeId?: string | null; isRequired?: boolean }
+  ) => Promise<void>;
+  onDeleteTask?: (taskId: string) => Promise<void>;
+  onScheduleItem?: (input: {
+    scheduledAt: string;
+    scheduledTimezone: string;
+    schedulingMethod: SchedulingMethod;
+    publisherId?: string | null;
+    reason?: string;
+  }) => Promise<void>;
+  onReportPublishingFailure?: (reason: string) => Promise<void>;
   onAddComment?: (
     text: string,
     selectedMentions?: SelectedMention[]
@@ -153,6 +176,11 @@ export function DetailDrawer({
   onAddExternalAsset,
   onDeleteAsset,
   referenceLibrary = [],
+  onAddTask,
+  onUpdateTask,
+  onDeleteTask,
+  onScheduleItem,
+  onReportPublishingFailure,
   onAddComment,
   onEditComment,
   onDeleteComment,
@@ -271,6 +299,51 @@ export function DetailDrawer({
   const isPostApprovalStatus = ['Approved', 'Scheduled', 'Posted', 'Cancelled'].includes(item.status);
   const canShowApproveAction =
     item.status === 'In Review' && canApproveRole && Boolean(onApprove) && !isPostApprovalStatus;
+
+  // Phase 2: Contributor Tasks & Publishing Schedule local state
+  const [newTaskRole, setNewTaskRole] = useState('');
+  const [newTaskAssigneeId, setNewTaskAssigneeId] = useState('');
+  const [newTaskRequired, setNewTaskRequired] = useState(true);
+  const [taskOverrideChecked, setTaskOverrideChecked] = useState(false);
+  const [taskOverrideReason, setTaskOverrideReason] = useState('');
+  const [taskActionBusy, setTaskActionBusy] = useState(false);
+
+  const initialZone = item.scheduledTimezone || 'Asia/Kolkata';
+  const initialLocalSched = item.scheduledAt
+    ? utcIsoToLocalDateTimeInZone(item.scheduledAt, initialZone)
+    : { date: item.date || '', time: item.time || '18:30' };
+  const [schedDate, setSchedDate] = useState(initialLocalSched.date);
+  const [schedTime, setSchedTime] = useState(initialLocalSched.time || '18:30');
+  const [schedZone, setSchedZone] = useState(initialZone);
+  const [schedMethod, setSchedMethod] = useState<SchedulingMethod>(item.schedulingMethod || 'meta_business_suite');
+  const [schedPublisherId, setSchedPublisherId] = useState(item.publisherId || '');
+  const [schedReason, setSchedReason] = useState('');
+  const [failureReason, setFailureReason] = useState('');
+  const [schedBusy, setSchedBusy] = useState(false);
+  const [schedError, setSchedError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const tz = item.scheduledTimezone || 'Asia/Kolkata';
+    const local = item.scheduledAt
+      ? utcIsoToLocalDateTimeInZone(item.scheduledAt, tz)
+      : { date: item.date || '', time: item.time || '18:30' };
+    setSchedDate(local.date);
+    setSchedTime(local.time || '18:30');
+    setSchedZone(tz);
+    setSchedMethod(item.schedulingMethod || 'meta_business_suite');
+    setSchedPublisherId(item.publisherId || '');
+    setSchedReason('');
+    setFailureReason('');
+    setSchedError(null);
+    setTaskOverrideChecked(false);
+    setTaskOverrideReason('');
+  }, [item.id, item.scheduledAt, item.scheduledTimezone, item.schedulingMethod, item.publisherId]);
+
+  const taskReadiness = canTransitionItemToReviewOrApproved(item.tasks || [], {
+    isAdminOverride: Boolean(isAdmin && taskOverrideChecked),
+    overrideReason: taskOverrideReason,
+  });
+  const awaitingConfirmation = isAwaitingPublicationConfirmation(item);
 
   const openApproveConfirm = () => {
     if (!canShowApproveAction || isSelfAssigned || approving) return;
@@ -660,6 +733,10 @@ export function DetailDrawer({
                         else setToast('Use the Approve Item action while item is In Review.');
                         return;
                       }
+                      if (nextStatus === 'In Review' && !taskReadiness.ok) {
+                        setToast(taskReadiness.reason);
+                        return;
+                      }
                       if (canWrite) onUpdate({ status: nextStatus });
                     }}
                   >
@@ -724,6 +801,330 @@ export function DetailDrawer({
                 canWrite={canWrite}
                 referenceLibrary={referenceLibrary}
               />
+
+              {/* Phase 2: Contributor Tasks & Readiness */}
+              <div className="spec-block" style={{ marginTop: '14px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <div>
+                    <span className="eyebrow">CONTRIBUTOR READINESS</span>
+                    <h3>CONTRIBUTOR TASKS ({(item.tasks || []).length})</h3>
+                  </div>
+                  <Pill>{taskReadiness.ok ? 'READY' : 'TASKS PENDING'}</Pill>
+                </div>
+
+                {(item.tasks || []).length === 0 ? (
+                  <p className="muted" style={{ fontSize: '0.82rem', margin: '8px 0' }}>
+                    No contributor tasks assigned yet. Add optional or required tasks (e.g. Video Edit, Captions, Design).
+                  </p>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '8px' }}>
+                    {(item.tasks || []).map((t) => {
+                      const assigneeName =
+                        teamMembers.find((m) => m.id === t.assigneeId)?.full_name || 'Unassigned';
+                      return (
+                        <div
+                          key={t.id}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '8px',
+                            padding: '6px 8px',
+                            background: 'var(--surface-2)',
+                            border: '1px solid var(--line)',
+                            borderRadius: '4px',
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <div style={{ fontSize: '0.82rem' }}>
+                            <strong>{t.roleLabel}</strong> · {assigneeName}{' '}
+                            {t.isRequired ? <Pill>REQUIRED</Pill> : <Pill>OPTIONAL</Pill>}
+                          </div>
+                          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                            <select
+                              aria-label={`Status for ${t.roleLabel}`}
+                              className="input"
+                              style={{ padding: '2px 6px', fontSize: '0.76rem', width: 'auto' }}
+                              disabled={!canWrite || !onUpdateTask || taskActionBusy}
+                              value={t.status}
+                              onChange={async (e) => {
+                                if (!onUpdateTask) return;
+                                setTaskActionBusy(true);
+                                try {
+                                  await onUpdateTask(t.id, { status: e.target.value as ItemTaskStatus });
+                                } catch (err: any) {
+                                  setToast(err?.message || 'Unable to update task.');
+                                } finally {
+                                  setTaskActionBusy(false);
+                                }
+                              }}
+                            >
+                              <option value="pending">Pending</option>
+                              <option value="in_progress">In Progress</option>
+                              <option value="done">Done</option>
+                              <option value="skipped">Skipped</option>
+                            </select>
+                            {canWrite && onDeleteTask && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                style={{ padding: '2px 6px', fontSize: '0.72rem' }}
+                                disabled={taskActionBusy}
+                                onClick={async () => {
+                                  setTaskActionBusy(true);
+                                  try {
+                                    await onDeleteTask(t.id);
+                                  } catch (err: any) {
+                                    setToast(err?.message || 'Unable to delete task.');
+                                  } finally {
+                                    setTaskActionBusy(false);
+                                  }
+                                }}
+                              >
+                                ✕
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {!taskReadiness.ok && (
+                  <div style={{ marginTop: '8px', fontSize: '0.78rem', color: 'var(--amber, #f59e0b)' }}>
+                    <strong>Readiness gate:</strong> {taskReadiness.reason}
+                    {isAdmin && (
+                      <div style={{ marginTop: '6px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--white)' }}>
+                          <input
+                            type="checkbox"
+                            checked={taskOverrideChecked}
+                            onChange={(e) => setTaskOverrideChecked(e.target.checked)}
+                          />
+                          <span>Admin override readiness gate</span>
+                        </label>
+                        {taskOverrideChecked && (
+                          <Input
+                            placeholder="Override reason (min 5 chars)..."
+                            value={taskOverrideReason}
+                            onChange={(e) => setTaskOverrideReason(e.target.value)}
+                          />
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {canWrite && onAddTask && (
+                  <div style={{ display: 'flex', gap: '6px', marginTop: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <Input
+                      placeholder="Contributor role (e.g. Video Edit)"
+                      value={newTaskRole}
+                      disabled={taskActionBusy}
+                      onChange={(e) => setNewTaskRole(e.target.value)}
+                      style={{ flex: '1 1 140px' }}
+                    />
+                    <Select
+                      aria-label="Task assignee"
+                      value={newTaskAssigneeId}
+                      disabled={taskActionBusy}
+                      onChange={(e) => setNewTaskAssigneeId(e.target.value)}
+                      style={{ flex: '1 1 130px' }}
+                    >
+                      <option value="">Unassigned</option>
+                      {teamMembers.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.full_name}
+                        </option>
+                      ))}
+                    </Select>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.75rem' }}>
+                      <input
+                        type="checkbox"
+                        checked={newTaskRequired}
+                        disabled={taskActionBusy}
+                        onChange={(e) => setNewTaskRequired(e.target.checked)}
+                      />
+                      Required
+                    </label>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={taskActionBusy || !newTaskRole.trim()}
+                      onClick={async () => {
+                        setTaskActionBusy(true);
+                        try {
+                          await onAddTask({
+                            roleLabel: newTaskRole.trim(),
+                            assigneeId: newTaskAssigneeId || null,
+                            isRequired: newTaskRequired,
+                          });
+                          setNewTaskRole('');
+                          setNewTaskAssigneeId('');
+                          setNewTaskRequired(true);
+                        } catch (err: any) {
+                          setToast(err?.message || 'Unable to add task.');
+                        } finally {
+                          setTaskActionBusy(false);
+                        }
+                      }}
+                    >
+                      + ADD TASK
+                    </Button>
+                  </div>
+                )}
+              </div>
+
+              {/* Phase 2: Publishing & Schedule Lifecycle */}
+              <div className="spec-block" style={{ marginTop: '14px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <div>
+                    <span className="eyebrow">PUBLISHING LIFECYCLE</span>
+                    <h3>SCHEDULE &amp; TIMEZONE</h3>
+                  </div>
+                  {awaitingConfirmation && <Pill>AWAITING CONFIRMATION</Pill>}
+                  {item.status === 'Publishing Failed' && <Pill>PUBLISHING FAILED</Pill>}
+                </div>
+
+                {item.scheduledAt && (
+                  <p className="muted" style={{ fontSize: '0.8rem', margin: '6px 0' }}>
+                    Planned publish: <strong>{formatScheduledDateTime(item.scheduledAt, item.scheduledTimezone || 'Asia/Kolkata')}</strong> ({item.scheduledTimezone || 'Asia/Kolkata'})
+                  </p>
+                )}
+                {item.status === 'Publishing Failed' && item.publishingFailureReason && (
+                  <p style={{ fontSize: '0.8rem', color: 'var(--red)', margin: '6px 0' }}>
+                    <strong>Failure reason:</strong> {item.publishingFailureReason}
+                  </p>
+                )}
+
+                {canWrite && onScheduleItem && ['Approved', 'Scheduled', 'Publishing Failed'].includes(item.status) && (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px', marginTop: '8px' }}>
+                    <Field label="PUBLISH DATE">
+                      <Input type="date" value={schedDate} disabled={schedBusy} onChange={(e) => setSchedDate(e.target.value)} />
+                    </Field>
+                    <Field label="PUBLISH TIME">
+                      <Input type="time" value={schedTime} disabled={schedBusy} onChange={(e) => setSchedTime(e.target.value)} />
+                    </Field>
+                    <Field label="IANA TIMEZONE">
+                      <Select aria-label="Schedule timezone" value={schedZone} disabled={schedBusy} onChange={(e) => setSchedZone(e.target.value)}>
+                        {COMMON_TIMEZONES.map((tz) => (
+                          <option key={tz} value={tz}>{tz}</option>
+                        ))}
+                      </Select>
+                    </Field>
+                    <Field label="SCHEDULING METHOD">
+                      <Select aria-label="Scheduling method" value={schedMethod} disabled={schedBusy} onChange={(e) => setSchedMethod(e.target.value as SchedulingMethod)}>
+                        {SCHEDULING_METHODS.map((m) => (
+                          <option key={m.value} value={m.value}>{m.label}</option>
+                        ))}
+                      </Select>
+                    </Field>
+                    <Field label="PUBLISHER">
+                      <Select aria-label="Publisher" value={schedPublisherId} disabled={schedBusy} onChange={(e) => setSchedPublisherId(e.target.value)}>
+                        <option value="">Unassigned</option>
+                        {teamMembers.map((m) => (
+                          <option key={m.id} value={m.id}>{m.full_name}</option>
+                        ))}
+                      </Select>
+                    </Field>
+                    <Field label={item.status === 'Scheduled' ? 'RESCHEDULE REASON' : 'SCHEDULE NOTE (OPTIONAL)'}>
+                      <Input
+                        placeholder={item.status === 'Scheduled' ? 'Why was the publish slot moved?' : 'Optional note...'}
+                        value={schedReason}
+                        disabled={schedBusy}
+                        onChange={(e) => setSchedReason(e.target.value)}
+                      />
+                    </Field>
+                    <div style={{ gridColumn: '1 / -1', display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      <Button
+                        type="button"
+                        variant="primary"
+                        disabled={schedBusy || !schedDate || !schedTime}
+                        onClick={async () => {
+                          setSchedError(null);
+                          if (item.status === 'Scheduled' && schedReason.trim().length < 3) {
+                            setSchedError('Please provide a reschedule reason (min 3 characters).');
+                            return;
+                          }
+                          const utcIso = localDateTimeInZoneToUtcIso(schedDate, schedTime, schedZone);
+                          if (!utcIso) {
+                            setSchedError('Enter a valid date, time, and timezone.');
+                            return;
+                          }
+                          setSchedBusy(true);
+                          try {
+                            await onScheduleItem({
+                              scheduledAt: utcIso,
+                              scheduledTimezone: schedZone,
+                              schedulingMethod: schedMethod,
+                              publisherId: schedPublisherId || null,
+                              reason: schedReason.trim() || undefined,
+                            });
+                            setToast(item.status === 'Scheduled' ? 'Schedule updated.' : 'Item scheduled.');
+                            setSchedReason('');
+                          } catch (err: any) {
+                            setSchedError(err?.message || 'Unable to schedule item.');
+                          } finally {
+                            setSchedBusy(false);
+                          }
+                        }}
+                      >
+                        {schedBusy ? 'SAVING...' : item.status === 'Scheduled' ? 'RESCHEDULE' : 'SCHEDULE PUBLICATION'}
+                      </Button>
+                    </div>
+                    {schedError && (
+                      <div style={{ gridColumn: '1 / -1', color: 'var(--red)', fontSize: '0.78rem' }}>{schedError}</div>
+                    )}
+                  </div>
+                )}
+
+                {canWrite && onReportPublishingFailure && item.status === 'Scheduled' && (
+                  <div style={{ display: 'flex', gap: '6px', marginTop: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <Input
+                      placeholder="Report publishing failure reason..."
+                      value={failureReason}
+                      disabled={schedBusy}
+                      onChange={(e) => setFailureReason(e.target.value)}
+                      style={{ flex: '1 1 200px' }}
+                    />
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={schedBusy || failureReason.trim().length < 3}
+                      onClick={async () => {
+                        setSchedBusy(true);
+                        setSchedError(null);
+                        try {
+                          await onReportPublishingFailure(failureReason.trim());
+                          setFailureReason('');
+                          setToast('Marked as Publishing Failed.');
+                        } catch (err: any) {
+                          setSchedError(err?.message || 'Unable to report failure.');
+                        } finally {
+                          setSchedBusy(false);
+                        }
+                      }}
+                    >
+                      REPORT FAILURE
+                    </Button>
+                  </div>
+                )}
+
+                {(item.scheduleHistory || []).length > 0 && (
+                  <div style={{ marginTop: '10px' }}>
+                    <span className="eyebrow">SCHEDULE HISTORY</span>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '4px' }}>
+                      {(item.scheduleHistory || []).map((h) => (
+                        <div key={h.id} style={{ fontSize: '0.76rem', color: 'var(--grey)' }}>
+                          {formatScheduledDateTime(h.scheduledAt, h.scheduledTimezone)} · {h.schedulingMethod}
+                          {h.reason ? ` — "${h.reason}"` : ''}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
 
               <div className="spec-block">
                 <span className="eyebrow">AUTO-ATTACHED SPECS</span>

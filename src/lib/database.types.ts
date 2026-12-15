@@ -71,6 +71,11 @@ export interface Database {
           created_by: string;
           created_at: string;
           updated_at: string;
+          scheduled_at: string | null;
+          scheduled_timezone: string;
+          scheduling_method: 'meta_business_suite' | 'external_scheduler' | 'manual' | 'studio_api' | null;
+          publisher_id: string | null;
+          publishing_failure_reason: string | null;
         };
         Insert: {
           id?: string;
@@ -96,6 +101,11 @@ export interface Database {
           created_by: string;
           created_at?: string;
           updated_at?: string;
+          scheduled_at?: string | null;
+          scheduled_timezone?: string;
+          scheduling_method?: 'meta_business_suite' | 'external_scheduler' | 'manual' | 'studio_api' | null;
+          publisher_id?: string | null;
+          publishing_failure_reason?: string | null;
         };
         Update: {
           id?: string;
@@ -121,6 +131,11 @@ export interface Database {
           created_by?: string;
           created_at?: string;
           updated_at?: string;
+          scheduled_at?: string | null;
+          scheduled_timezone?: string;
+          scheduling_method?: 'meta_business_suite' | 'external_scheduler' | 'manual' | 'studio_api' | null;
+          publisher_id?: string | null;
+          publishing_failure_reason?: string | null;
         };
         Relationships: [
           {
@@ -136,6 +151,111 @@ export interface Database {
             referencedColumns: ['id'];
           },
         ];
+      };
+      content_types: {
+        Row: {
+          slug: string;
+          label: string;
+          default_checklist: unknown;
+          requires_published_url: boolean;
+          is_active: boolean;
+          sort_order: number;
+          created_at: string;
+        };
+        Insert: {
+          slug: string;
+          label: string;
+          default_checklist?: unknown;
+          requires_published_url?: boolean;
+          is_active?: boolean;
+          sort_order?: number;
+          created_at?: string;
+        };
+        Update: {
+          slug?: string;
+          label?: string;
+          default_checklist?: unknown;
+          requires_published_url?: boolean;
+          is_active?: boolean;
+          sort_order?: number;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      item_schedule_history: {
+        Row: {
+          id: string;
+          item_id: string;
+          scheduled_at: string;
+          scheduled_timezone: string;
+          scheduling_method: 'meta_business_suite' | 'external_scheduler' | 'manual' | 'studio_api';
+          publisher_id: string | null;
+          reason: string | null;
+          actor_id: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          item_id: string;
+          scheduled_at: string;
+          scheduled_timezone: string;
+          scheduling_method: 'meta_business_suite' | 'external_scheduler' | 'manual' | 'studio_api';
+          publisher_id?: string | null;
+          reason?: string | null;
+          actor_id?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          item_id?: string;
+          scheduled_at?: string;
+          scheduled_timezone?: string;
+          scheduling_method?: 'meta_business_suite' | 'external_scheduler' | 'manual' | 'studio_api';
+          publisher_id?: string | null;
+          reason?: string | null;
+          actor_id?: string | null;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      item_tasks: {
+        Row: {
+          id: string;
+          item_id: string;
+          role_label: string;
+          assignee_id: string | null;
+          status: 'pending' | 'in_progress' | 'done' | 'skipped';
+          is_required: boolean;
+          sort_order: number;
+          updated_by: string | null;
+          updated_at: string;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          item_id: string;
+          role_label: string;
+          assignee_id?: string | null;
+          status?: 'pending' | 'in_progress' | 'done' | 'skipped';
+          is_required?: boolean;
+          sort_order?: number;
+          updated_by?: string | null;
+          updated_at?: string;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          item_id?: string;
+          role_label?: string;
+          assignee_id?: string | null;
+          status?: 'pending' | 'in_progress' | 'done' | 'skipped';
+          is_required?: boolean;
+          sort_order?: number;
+          updated_by?: string | null;
+          updated_at?: string;
+          created_at?: string;
+        };
+        Relationships: [];
       };
       item_references: {
         Row: {
