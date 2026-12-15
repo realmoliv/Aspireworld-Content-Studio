@@ -235,3 +235,34 @@ test('G6.5.2: mergeRecoveredActivityHead deduplicates overlapping pages, preserv
   const mergedForAdmin = mergeRecoveredActivityHead(existing, incomingFromReconnect, false, filters, 20);
   assert.deepEqual(mergedForAdmin.map((e) => e.id), ['e4', 'e3', 'e2', 'e1']);
 });
+
+test('G6.6.3-R: filterActivityEventsForViewer matches status_changed, assignee_changed, task_overdue, and restricts score entity for reviewers', () => {
+  const events = [
+    { id: '1', event_type: 'status_changed', entity_type: 'item', entity_id: 'i1', actor_id: 'u1', actor_name: 'Akshay', summary: 'Status', created_at: '2026-12-11T08:00:00Z' },
+    { id: '2', event_type: 'assignee_changed', entity_type: 'item', entity_id: 'i2', actor_id: 'u1', actor_name: 'Akshay', summary: 'Assigned', created_at: '2026-12-11T08:05:00Z' },
+    { id: '3', event_type: 'task_overdue', entity_type: 'item', entity_id: 'i3', actor_id: null, actor_name: 'System', summary: 'Overdue', created_at: '2026-12-11T08:10:00Z' },
+    { id: '4', event_type: 'score_adjusted', entity_type: 'score', entity_id: 's1', actor_id: 'u1', actor_name: 'Akshay', summary: 'Score', created_at: '2026-12-11T08:15:00Z' },
+  ];
+
+  assert.deepEqual(
+    filterActivityEventsForViewer(events, false, { actorId: 'ALL', eventType: 'status_changed', entityType: 'ALL' }).map((e) => e.id),
+    ['1']
+  );
+  assert.deepEqual(
+    filterActivityEventsForViewer(events, false, { actorId: 'ALL', eventType: 'assignee_changed', entityType: 'ALL' }).map((e) => e.id),
+    ['2']
+  );
+  assert.deepEqual(
+    filterActivityEventsForViewer(events, false, { actorId: 'ALL', eventType: 'task_overdue', entityType: 'ALL' }).map((e) => e.id),
+    ['3']
+  );
+  assert.deepEqual(
+    filterActivityEventsForViewer(events, false, { actorId: 'ALL', eventType: 'ALL', entityType: 'score' }).map((e) => e.id),
+    ['4']
+  );
+  // Reviewer cannot see score entity events
+  assert.deepEqual(
+    filterActivityEventsForViewer(events, true, { actorId: 'ALL', eventType: 'ALL', entityType: 'score' }).map((e) => e.id),
+    []
+  );
+});

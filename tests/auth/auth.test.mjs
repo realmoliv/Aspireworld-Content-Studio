@@ -1,9 +1,15 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildPasswordResetRedirectUrl,
   canAccessRoute,
   isKnownRole,
+  isPasswordRecoveryPath,
+  NEUTRAL_PASSWORD_RESET_MESSAGE,
+  parseRecoveryCallbackParams,
   resolveAuthState,
+  validateEmailInput,
+  validatePasswordPair,
 } from '../../src/lib/auth.ts';
 
 const SAMPLE_USER = Object.freeze({
@@ -550,5 +556,50 @@ describe('resolveAuthState — Purity', () => {
     });
     assert.equal(state.status, 'active');
     assert.equal(state.isAdmin, true);
+  });
+});
+
+describe('AUTH-RECOVERY.1 — Pure validation & callback parsing', () => {
+  it('builds /reset-password redirect URL and recognizes recovery path', () => {
+    assert.equal(
+      buildPasswordResetRedirectUrl('https://studio.aspireworld.in/'),
+      'https://studio.aspireworld.in/reset-password'
+    );
+    assert.equal(isPasswordRecoveryPath('/reset-password'), true);
+    assert.equal(isPasswordRecoveryPath('/reset-password/'), true);
+    assert.equal(isPasswordRecoveryPath('/calendar'), false);
+  });
+
+  it('validates email and password confirmation rules', () => {
+    assert.equal(validateEmailInput('').ok, false);
+    assert.equal(validateEmailInput('not-an-email').ok, false);
+    assert.deepEqual(validateEmailInput('  user@aspireworld.in  '), {
+      ok: true,
+      email: 'user@aspireworld.in',
+    });
+
+    assert.equal(validatePasswordPair('short', 'short').ok, false);
+    assert.equal(validatePasswordPair('ValidPass1!', 'Different1!').ok, false);
+    assert.equal(validatePasswordPair('ValidPass1!', 'ValidPass1!').ok, true);
+  });
+
+  it('parses expired/invalid recovery callback params without exposing tokens', () => {
+    const expired = parseRecoveryCallbackParams(
+      '',
+      '#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired'
+    );
+    assert.equal(expired.isRecoveryCallback, true);
+    assert.equal(expired.hasError, true);
+    assert.match(expired.errorMessage || '', /invalid or has expired/i);
+
+    const ok = parseRecoveryCallbackParams('', '#access_token=secret-tok&type=recovery');
+    assert.equal(ok.isRecoveryCallback, true);
+    assert.equal(ok.hasError, false);
+    assert.equal(ok.errorMessage, null);
+    assert.equal(JSON.stringify(ok).includes('secret-tok'), false);
+  });
+
+  it('keeps neutral success message non-disclosing', () => {
+    assert.match(NEUTRAL_PASSWORD_RESET_MESSAGE, /if an account exists/i);
   });
 });

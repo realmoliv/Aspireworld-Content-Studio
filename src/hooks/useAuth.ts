@@ -6,6 +6,8 @@ import {
   resolveAuthState,
   canAccessRoute,
   isKnownRole,
+  buildPasswordResetRedirectUrl,
+  validateEmailInput,
   type AppRole,
   type AuthStatus,
   type AuthUserLike,
@@ -54,11 +56,47 @@ export async function signUpWithPassword(email: string, password: string, fullNa
   return { error };
 }
 
+export async function requestPasswordReset(email: string, redirectTo?: string) {
+  if (!isSupabaseConfigured) {
+    return {
+      error: new Error(
+        'Supabase is not configured yet. Please add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to .env.'
+      ),
+    };
+  }
+  const emailCheck = validateEmailInput(email);
+  if (!emailCheck.ok) {
+    return { error: new Error(emailCheck.error) };
+  }
+  const targetRedirect =
+    redirectTo ||
+    (typeof window !== 'undefined'
+      ? buildPasswordResetRedirectUrl(window.location.origin)
+      : '/reset-password');
+  const { error } = await supabase.auth.resetPasswordForEmail(emailCheck.email, {
+    redirectTo: targetRedirect,
+  });
+  return { error };
+}
+
+export async function updateUserPassword(newPassword: string) {
+  if (!isSupabaseConfigured) {
+    return {
+      error: new Error(
+        'Supabase is not configured yet. Please add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to .env.'
+      ),
+    };
+  }
+  const { error } = await supabase.auth.updateUser({ password: newPassword });
+  return { error };
+}
+
 export function useAuth() {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [profileError, setProfileError] = useState<string | null>(null);
   const [loading, setLoading] = useState(isSupabaseConfigured);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
 
   const mountedRef = useRef(true);
   const requestSeqRef = useRef(0);
@@ -139,11 +177,18 @@ export function useAuth() {
         requestSeqRef.current += 1;
         activeUserIdRef.current = null;
         resolvedForUserIdRef.current = null;
+        setIsPasswordRecovery(false);
         setUser(null);
         setProfile(null);
         setProfileError(null);
         setLoading(false);
         return;
+      }
+
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsPasswordRecovery(true);
+      } else if (event === 'SIGNED_OUT') {
+        setIsPasswordRecovery(false);
       }
 
       if (event === 'INITIAL_SESSION' && prevUserId === nextUserId) {
@@ -219,10 +264,23 @@ export function useAuth() {
     await fetchProfile(userId, true);
   }, [fetchProfile]);
 
+  const clearPasswordRecovery = useCallback(() => {
+    setIsPasswordRecovery(false);
+  }, []);
+
+  const handleUpdateUserPassword = useCallback(async (newPassword: string) => {
+    const res = await updateUserPassword(newPassword);
+    if (!res.error && mountedRef.current) {
+      setIsPasswordRecovery(false);
+    }
+    return res;
+  }, []);
+
   async function signOut() {
     requestSeqRef.current += 1;
     activeUserIdRef.current = null;
     resolvedForUserIdRef.current = null;
+    setIsPasswordRecovery(false);
     if (isSupabaseConfigured) {
       const { error } = await supabase.auth.signOut();
       if (error) {
@@ -248,9 +306,13 @@ export function useAuth() {
     profile,
     profileError,
     loading,
+    isPasswordRecovery,
+    clearPasswordRecovery,
     refreshProfile,
     signIn: signInWithPassword,
     signUp: signUpWithPassword,
+    requestPasswordReset,
+    updateUserPassword: handleUpdateUserPassword,
     signOut,
     ...authState,
   };

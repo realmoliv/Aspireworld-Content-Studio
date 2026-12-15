@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Button, Pill, SectionTitle, Select } from '@/components/ui';
 import type { Item, TeamMember } from '@/types';
 import { getItemDelayBadge } from '@/lib/accountability';
@@ -37,12 +37,12 @@ interface MyWorkViewProps {
   onToast?: (msg: string) => void;
 }
 
-const EVENT_TYPE_OPTIONS = [
+export const EVENT_TYPE_OPTIONS = [
   ['ALL', 'All activity types'],
   ['item_created', 'Item created'],
-  ['item_status_changed', 'Status changed'],
-  ['item_assigned', 'Assigned / reassigned'],
-  ['item_overdue', 'Overdue detected'],
+  ['status_changed', 'Status changed'],
+  ['assignee_changed', 'Assigned / reassigned'],
+  ['task_overdue', 'Overdue detected'],
   ['comment_added', 'Comment added'],
   ['score_adjusted', 'Score adjusted'],
 ] as const;
@@ -60,6 +60,10 @@ export function MyWorkView({
   onToast,
 }: MyWorkViewProps) {
   const [selectedTeammateId, setSelectedTeammateId] = useState<string>('');
+
+  useEffect(() => {
+    setSelectedTeammateId('');
+  }, [currentUserId]);
 
   const effectiveTeammateId = useMemo(
     () => resolveEffectiveTeammateId(selectedTeammateId, teamMembers, currentUserId),
@@ -89,7 +93,7 @@ export function MyWorkView({
       ['asset', 'Assets'],
     ];
     if (!isReviewer) {
-      base.push(['lead', 'Leads'], ['system', 'System']);
+      base.push(['lead', 'Leads'], ['score', 'Scores'], ['system', 'System']);
     }
     return base;
   }, [isReviewer]);
