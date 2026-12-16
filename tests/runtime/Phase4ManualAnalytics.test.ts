@@ -141,6 +141,9 @@ describe('Phase 4: DetailDrawer Manual Analytics Snapshot UI', () => {
     expect(screen.getByText('900')).toBeTruthy();
     expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(1);
 
+    // Open manual fallback form
+    fireEvent.click(screen.getByRole('button', { name: 'MANUAL FALLBACK' }));
+
     // Submitting blank form shows validation error and does not call callback
     fireEvent.click(screen.getByRole('button', { name: 'SAVE METRIC SNAPSHOT' }));
     expect(screen.getByText(/Enter at least one metric value/i)).toBeTruthy();

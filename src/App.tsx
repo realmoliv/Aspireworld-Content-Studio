@@ -1069,6 +1069,9 @@ function ContentStudioApp() {
           onUpdatePublishedUrl={(input) => studio.updatePublishedUrl(selected.id, input)}
           onUpsertCaseStudy={(input) => studio.upsertCaseStudy(selected.id, input)}
           onAddMetricSnapshot={(input) => studio.addMetricSnapshot(selected.id, input)}
+          onSyncInstagramMetrics={() =>
+            studio.syncInstagramMetrics(selected.id, selected.publishedUrl || undefined)
+          }
           onAddExternalAsset={async (input) => {
             if (!canWrite) {
               throw new Error('Unauthorized: write permission required.');

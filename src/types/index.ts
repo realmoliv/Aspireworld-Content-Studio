@@ -76,6 +76,7 @@ export type CaseStudy = {
 };
 
 export type MetricSnapshotSource = 'manual' | 'meta_graph_api';
+export type MetricsSyncStatus = 'idle' | 'syncing' | 'synced' | 'error' | 'not_configured';
 
 export type ItemMetricSnapshot = {
   id: string;
@@ -220,6 +221,10 @@ export type Item = {
   urlHistory?: UrlHistoryEntry[];
   caseStudy?: CaseStudy | null;
   metricSnapshots?: ItemMetricSnapshot[];
+  igMediaId?: string | null;
+  metricsSyncStatus?: MetricsSyncStatus | null;
+  metricsLastSyncedAt?: string | null;
+  metricsSyncError?: string | null;
 };
 
 export type LeadStatus =

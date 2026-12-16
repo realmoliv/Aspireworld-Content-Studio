@@ -3,8 +3,9 @@ import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { uploadAssetFile, addExternalAssetLink, deleteAssetFile, getSignedAssetUrl, formatFileSize } from '@/lib/storage';
 import { getChecklistForType, defaultTeamMembers, getTeamMemberAvatar, savedReferences } from '@/constants';
 import type { Database } from '@/lib/database.types';
-import type { TeamMember, Lead, LeadActivity, CommentItem, ReferenceItem, ItemTask, ItemTaskStatus, ScheduleHistoryEntry, SchedulingMethod, UrlHistoryEntry, CaseStudy, CaseStudyStatus, ItemMetricSnapshot } from '@/types';
+import type { TeamMember, Lead, LeadActivity, CommentItem, ReferenceItem, ItemTask, ItemTaskStatus, ScheduleHistoryEntry, SchedulingMethod, UrlHistoryEntry, CaseStudy, CaseStudyStatus, ItemMetricSnapshot, MetricsSyncStatus } from '@/types';
 import { doesContentTypeRequirePublishedUrl, utcIsoToLocalDateTimeInZone, validatePublishedUrl, type MetricSnapshotInput } from '@/lib/publishing';
+import { extractInstagramShortcode } from '@/lib/instagramSync';
 import { getLocalTodayDate, validateNewLeadForm, type NewLeadInput } from '@/lib/leadValidation';
 import {
   createLatestRequestGuard,
@@ -133,6 +134,10 @@ export type Item = {
   urlHistory?: UrlHistoryEntry[];
   caseStudy?: CaseStudy | null;
   metricSnapshots?: ItemMetricSnapshot[];
+  igMediaId?: string | null;
+  metricsSyncStatus?: MetricsSyncStatus | null;
+  metricsLastSyncedAt?: string | null;
+  metricsSyncError?: string | null;
 };
 
 export const specMap: Record<string, string[]> = {
@@ -605,6 +610,10 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
           linkClicks: m.link_clicks ?? null,
           avgWatchTimeSec: m.avg_watch_time_sec !== null && m.avg_watch_time_sec !== undefined ? Number(m.avg_watch_time_sec) : null,
         })),
+      igMediaId: row.ig_media_id ?? null,
+      metricsSyncStatus: (row.metrics_sync_status as MetricsSyncStatus | null) ?? null,
+      metricsLastSyncedAt: row.metrics_last_synced_at ?? null,
+      metricsSyncError: row.metrics_sync_error ?? null,
     };
   }, []);
 
@@ -2123,6 +2132,25 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
           actor_id: userRes.user?.id ?? null,
         });
         if (urlErr) throw urlErr;
+
+        if (extractInstagramShortcode(urlCheck.url)) {
+          try {
+            const { data: sessionData } = await supabase.auth.getSession();
+            const token = sessionData.session?.access_token;
+            if (token) {
+              await fetch('/api/instagram/sync', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({ itemId, publishedUrl: urlCheck.url }),
+              });
+            }
+          } catch {
+            // Non-blocking: publication confirmation succeeds even if Meta Graph API sync is not yet configured
+          }
+        }
       }
       await fetchItems();
     },
@@ -2176,7 +2204,57 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         actor_id: userRes.user?.id ?? null,
       });
       if (urlErr) throw urlErr;
+      if (extractInstagramShortcode(urlCheck.url)) {
+        try {
+          const { data: sessionData } = await supabase.auth.getSession();
+          const token = sessionData.session?.access_token;
+          if (token) {
+            await fetch('/api/instagram/sync', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({ itemId, publishedUrl: urlCheck.url }),
+            });
+          }
+        } catch {
+          // Non-blocking: URL update succeeds even if Meta Graph API sync is not yet configured
+        }
+      }
       await fetchItems();
+    },
+    syncInstagramMetrics: async (itemId: string, overrideUrl?: string) => {
+      if (!isSupabaseConfigured) {
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === itemId
+              ? {
+                  ...it,
+                  metricsSyncStatus: 'not_configured',
+                  metricsSyncError: 'Connect Supabase & Meta Graph API credentials for automatic sync.',
+                }
+              : it
+          )
+        );
+        return { ok: false, status: 'not_configured', error: 'Demo mode: Meta Graph API not connected.' };
+      }
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (!token) {
+        return { ok: false, status: 'error', error: 'Sign in required to sync Instagram metrics.' };
+      }
+      const response = await fetch('/api/instagram/sync', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ itemId, publishedUrl: overrideUrl }),
+      });
+      const result = await response.json().catch(() => ({ ok: false, status: 'error', error: 'Invalid sync response.' }));
+      await fetchItems();
+      return result as { ok: boolean; status?: string; error?: string };
     },
     upsertCaseStudy: async (
       itemId: string,

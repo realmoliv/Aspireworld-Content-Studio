@@ -14,6 +14,7 @@ import {
   validatePublishedUrl,
   type MetricSnapshotInput,
 } from '@/lib/publishing';
+import { extractInstagramShortcode } from '@/lib/instagramSync';
 import { Button, Field, Input, Textarea, Select, Pill, Avatar } from '@/components/ui';
 import { AssetUploadManager } from '@/components/AssetUploadManager';
 import { MentionTextarea } from '@/components/MentionTextarea';
@@ -125,6 +126,7 @@ interface DetailDrawerProps {
     status: CaseStudyStatus;
   }) => Promise<void>;
   onAddMetricSnapshot?: (input: MetricSnapshotInput) => Promise<any>;
+  onSyncInstagramMetrics?: () => Promise<{ ok: boolean; status?: string; error?: string } | void>;
   onAddComment?: (
     text: string,
     selectedMentions?: SelectedMention[]
@@ -203,6 +205,7 @@ export function DetailDrawer({
   onUpdatePublishedUrl,
   onUpsertCaseStudy,
   onAddMetricSnapshot,
+  onSyncInstagramMetrics,
   onAddComment,
   onEditComment,
   onDeleteComment,
@@ -379,6 +382,8 @@ export function DetailDrawer({
   });
   const [metricBusy, setMetricBusy] = useState(false);
   const [metricError, setMetricError] = useState<string | null>(null);
+  const [showManualMetrics, setShowManualMetrics] = useState(false);
+  const [syncBusy, setSyncBusy] = useState(false);
 
   useEffect(() => {
     const tz = item.scheduledTimezone || 'Asia/Kolkata';
@@ -422,6 +427,8 @@ export function DetailDrawer({
       notes: '',
     });
     setMetricError(null);
+    setShowManualMetrics(false);
+    setSyncBusy(false);
   }, [item.id, item.scheduledAt, item.scheduledTimezone, item.schedulingMethod, item.publisherId, item.publishedUrl, item.caseStudy]);
 
   const taskReadiness = canTransitionItemToReviewOrApproved(item.tasks || [], {
@@ -1486,16 +1493,74 @@ export function DetailDrawer({
                 </div>
               )}
 
-              {/* Phase 4: Manual Analytics Snapshots (append-only, NULL-preserving) */}
-              {item.status === 'Posted' && (
+              {/* Phase 4 & 5: Automated Instagram Analytics Sync + Manual Fallback */}
+              {item.status === 'Posted' && (() => {
+                const isIgPost = Boolean(extractInstagramShortcode(item.publishedUrl));
+                const syncBadgeLabel =
+                  item.metricsSyncStatus === 'synced'
+                    ? 'AUTO-SYNCED'
+                    : item.metricsSyncStatus === 'not_configured'
+                      ? 'AWAITING META TOKEN'
+                      : item.metricsSyncStatus === 'error'
+                        ? 'SYNC ERROR'
+                        : isIgPost
+                          ? 'AUTO-SYNC READY'
+                          : 'NULL-SAFE';
+                return (
                 <div className="spec-block" style={{ marginTop: '14px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                     <div>
-                      <span className="eyebrow">PERFORMANCE ANALYTICS</span>
+                      <span className="eyebrow">INSTAGRAM PERFORMANCE ANALYTICS</span>
                       <h3>METRIC SNAPSHOTS ({(item.metricSnapshots || []).length})</h3>
                     </div>
-                    <Pill>NULL-SAFE</Pill>
+                    <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                      <Pill>{syncBadgeLabel}</Pill>
+                      {canWrite && isIgPost && onSyncInstagramMetrics && (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          disabled={syncBusy}
+                          onClick={async () => {
+                            setSyncBusy(true);
+                            try {
+                              const res = await onSyncInstagramMetrics();
+                              if (res && !res.ok) {
+                                setToast(res.error || 'Auto-sync unavailable.');
+                              } else {
+                                setToast('Instagram metrics synced.');
+                              }
+                            } catch (err: any) {
+                              setToast(err?.message || 'Unable to sync Instagram metrics.');
+                            } finally {
+                              setSyncBusy(false);
+                            }
+                          }}
+                        >
+                          {syncBusy ? 'SYNCING...' : 'SYNC NOW'}
+                        </Button>
+                      )}
+                      {canWrite && onAddMetricSnapshot && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          onClick={() => setShowManualMetrics((v) => !v)}
+                        >
+                          {showManualMetrics ? 'HIDE MANUAL' : 'MANUAL FALLBACK'}
+                        </Button>
+                      )}
+                    </div>
                   </div>
+
+                  {item.metricsLastSyncedAt && (
+                    <p className="muted" style={{ fontSize: '0.76rem', margin: '4px 0' }}>
+                      Last auto-synced: <strong>{formatScheduledDateTime(item.metricsLastSyncedAt, item.scheduledTimezone || 'Asia/Kolkata')}</strong>
+                    </p>
+                  )}
+                  {item.metricsSyncError && (
+                    <p style={{ fontSize: '0.76rem', color: 'var(--grey)', margin: '4px 0' }}>
+                      {item.metricsSyncError}
+                    </p>
+                  )}
 
                   {(item.metricSnapshots || []).length > 0 && (() => {
                     const latest = (item.metricSnapshots || [])[0];
@@ -1515,7 +1580,7 @@ export function DetailDrawer({
                     );
                   })()}
 
-                  {canWrite && onAddMetricSnapshot && (
+                  {canWrite && onAddMetricSnapshot && showManualMetrics && (
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '6px', marginTop: '10px' }}>
                       <Field label="VIEWS"><Input aria-label="Metric Views" placeholder="—" value={metricFields.views} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, views: e.target.value }))} /></Field>
                       <Field label="REACH"><Input aria-label="Metric Reach" placeholder="—" value={metricFields.reach} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, reach: e.target.value }))} /></Field>
@@ -1587,7 +1652,8 @@ export function DetailDrawer({
                     </div>
                   )}
                 </div>
-              )}
+                );
+              })()}
 
               <div className="spec-block">
                 <span className="eyebrow">AUTO-ATTACHED SPECS</span>

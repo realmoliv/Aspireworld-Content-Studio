@@ -79,6 +79,10 @@ export interface Database {
           actual_published_at: string | null;
           confirmed_by: string | null;
           published_url: string | null;
+          ig_media_id: string | null;
+          metrics_sync_status: 'idle' | 'syncing' | 'synced' | 'error' | 'not_configured' | null;
+          metrics_last_synced_at: string | null;
+          metrics_sync_error: string | null;
         };
         Insert: {
           id?: string;
@@ -112,6 +116,10 @@ export interface Database {
           actual_published_at?: string | null;
           confirmed_by?: string | null;
           published_url?: string | null;
+          ig_media_id?: string | null;
+          metrics_sync_status?: 'idle' | 'syncing' | 'synced' | 'error' | 'not_configured' | null;
+          metrics_last_synced_at?: string | null;
+          metrics_sync_error?: string | null;
         };
         Update: {
           id?: string;
@@ -145,6 +153,10 @@ export interface Database {
           actual_published_at?: string | null;
           confirmed_by?: string | null;
           published_url?: string | null;
+          ig_media_id?: string | null;
+          metrics_sync_status?: 'idle' | 'syncing' | 'synced' | 'error' | 'not_configured' | null;
+          metrics_last_synced_at?: string | null;
+          metrics_sync_error?: string | null;
         };
         Relationships: [
           {
