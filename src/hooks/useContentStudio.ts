@@ -2252,7 +2252,11 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         },
         body: JSON.stringify({ itemId, publishedUrl: overrideUrl }),
       });
-      const result = await response.json().catch(() => ({ ok: false, status: 'error', error: 'Invalid sync response.' }));
+      const result = await response.json().catch(() => ({
+        ok: false,
+        status: 'error',
+        error: `Sync endpoint returned HTTP ${response.status} (non-JSON response).`,
+      }));
       await fetchItems();
       return result as { ok: boolean; status?: string; error?: string };
     },

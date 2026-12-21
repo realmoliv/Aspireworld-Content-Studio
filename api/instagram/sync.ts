@@ -1,4 +1,4 @@
-import { getSupabaseAdmin, syncItemInstagramMetrics } from './_syncHelper';
+import { getSupabaseAdmin, syncItemInstagramMetrics } from './_syncHelper.js';
 
 export default async function handler(req: any, res: any) {
   if (req.method !== 'POST') {
