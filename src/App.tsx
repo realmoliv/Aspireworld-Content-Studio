@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth, canAccessRoute } from '@/hooks/useAuth';
+import { supabase } from '@/lib/supabase';
 import { isPasswordRecoveryPath, parseRecoveryCallbackParams } from '@/lib/auth';
 import { useContentStudio, getLeadMetaCache } from '@/hooks/useContentStudio';
 import { useTheme } from '@/hooks/useTheme';
@@ -181,8 +182,46 @@ function ContentStudioApp() {
     Festive: 2,
   });
   const [search, setSearch] = useState('');
+  const [tokenHealth, setTokenHealth] = useState<{
+    status: 'ok' | 'expiring_soon' | 'expired' | 'missing';
+    expiresAt: string | null;
+    daysRemaining: number | null;
+    message?: string;
+  } | null>(null);
 
   const isConnected = isSupabaseConfigured && Boolean(user) && canAccessStudio && !studio.dbTablesMissing;
+
+  useEffect(() => {
+    if (!isAdmin || !isConnected || !user?.id) {
+      setTokenHealth(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const token = sessionData.session?.access_token;
+        if (!token || cancelled) return;
+        const res = await fetch('/api/instagram/token-health', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const json = await res.json().catch(() => null);
+        if (!cancelled && json && typeof json.status === 'string') {
+          setTokenHealth({
+            status: json.status,
+            expiresAt: json.expiresAt ?? null,
+            daysRemaining: typeof json.daysRemaining === 'number' ? json.daysRemaining : null,
+            message: json.message,
+          });
+        }
+      } catch {
+        // Degrade silently on network error
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin, isConnected, user?.id]);
   const items = canAccessStudio
     ? isConnected && studio.isLoaded
       ? studio.items
@@ -669,6 +708,7 @@ function ContentStudioApp() {
       theme={theme}
       onToggleTheme={toggleTheme}
       canAccessLeads={canAccessLeads}
+      tokenHealth={isAdmin ? tokenHealth : null}
       presence={{
         teammates: presence.teammates,
         connectionState: presence.connectionState,
@@ -885,6 +925,10 @@ function ContentStudioApp() {
                 canWrite={canWrite}
                 canDelete={canDelete}
                 setToast={setToast}
+                leadSuggestions={studio.leadSuggestions}
+                onScanLeadComments={studio.scanLeadComments}
+                onAddSuggestionToLeads={studio.addSuggestionToLeads}
+                onDismissLeadSuggestion={studio.dismissLeadSuggestion}
                 onAddLead={async (input) => {
                   if (!canAccessLeads || !canWrite) return;
                   if (isConnected) {
@@ -956,6 +1000,7 @@ function ContentStudioApp() {
             canAccessRoute({ canAccessStudio, canAccessLeads }, '/performance') ? (
               <PerformanceView
                 data={performanceData}
+                items={items}
                 viewerAuth={performanceViewerAuth}
                 onOpenItem={handleOpenItem}
                 setToast={setToast}
@@ -1072,6 +1117,9 @@ function ContentStudioApp() {
           onSyncInstagramMetrics={() =>
             studio.syncInstagramMetrics(selected.id, selected.publishedUrl || undefined)
           }
+          onStageMedia={(input) => studio.stageMediaForPublish(selected.id, input)}
+          onToggleAutoPublish={(nextEnabled) => studio.toggleAutoPublish(selected.id, nextEnabled)}
+          onTriggerPublishScheduled={() => studio.triggerPublishScheduled()}
           onAddExternalAsset={async (input) => {
             if (!canWrite) {
               throw new Error('Unauthorized: write permission required.');

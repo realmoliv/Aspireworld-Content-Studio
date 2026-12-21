@@ -1,9 +1,9 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { uploadAssetFile, addExternalAssetLink, deleteAssetFile, getSignedAssetUrl, formatFileSize } from '@/lib/storage';
-import { getChecklistForType, defaultTeamMembers, getTeamMemberAvatar, savedReferences } from '@/constants';
+import { getChecklistForType, defaultTasksByContentType, defaultTeamMembers, getTeamMemberAvatar, savedReferences } from '@/constants';
 import type { Database } from '@/lib/database.types';
-import type { TeamMember, Lead, LeadActivity, CommentItem, ReferenceItem, ItemTask, ItemTaskStatus, ScheduleHistoryEntry, SchedulingMethod, UrlHistoryEntry, CaseStudy, CaseStudyStatus, ItemMetricSnapshot, MetricsSyncStatus } from '@/types';
+import type { TeamMember, Lead, LeadActivity, CommentItem, ReferenceItem, ItemTask, ItemTaskStatus, ScheduleHistoryEntry, SchedulingMethod, UrlHistoryEntry, CaseStudy, CaseStudyStatus, ItemMetricSnapshot, MetricsSyncStatus, InstagramLeadSuggestion } from '@/types';
 import { doesContentTypeRequirePublishedUrl, utcIsoToLocalDateTimeInZone, validatePublishedUrl, type MetricSnapshotInput } from '@/lib/publishing';
 import { extractInstagramShortcode } from '@/lib/instagramSync';
 import { getLocalTodayDate, validateNewLeadForm, type NewLeadInput } from '@/lib/leadValidation';
@@ -138,6 +138,10 @@ export type Item = {
   metricsSyncStatus?: MetricsSyncStatus | null;
   metricsLastSyncedAt?: string | null;
   metricsSyncError?: string | null;
+  stagedMediaUrl?: string | null;
+  stagedMediaPath?: string | null;
+  autoPublishEnabled?: boolean;
+  publishIdempotencyKey?: string | null;
 };
 
 export const specMap: Record<string, string[]> = {
@@ -240,6 +244,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     };
   }, []);
   const [leads, setLeads] = useState<Lead[]>([]);
+  const [leadSuggestions, setLeadSuggestions] = useState<InstagramLeadSuggestion[]>([]);
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>(defaultTeamMembers);
   const [mentionCandidates, setMentionCandidates] = useState<MentionCandidate[]>([]);
   const [mentionCandidatesError, setMentionCandidatesError] = useState<string | null>(null);
@@ -444,7 +449,8 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
       msg.includes('item_schedule_history') ||
       msg.includes('item_url_history') ||
       msg.includes('case_studies') ||
-      msg.includes('item_metric_snapshots')
+      msg.includes('item_metric_snapshots') ||
+      msg.includes('instagram_lead_suggestions')
     );
   };
   const ACCOUNTABILITY_SUMMARY_SELECT =
@@ -614,6 +620,10 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
       metricsSyncStatus: (row.metrics_sync_status as MetricsSyncStatus | null) ?? null,
       metricsLastSyncedAt: row.metrics_last_synced_at ?? null,
       metricsSyncError: row.metrics_sync_error ?? null,
+      stagedMediaUrl: row.staged_media_url ?? null,
+      stagedMediaPath: row.staged_media_path ?? null,
+      autoPublishEnabled: Boolean(row.auto_publish_enabled),
+      publishIdempotencyKey: row.publish_idempotency_key ?? null,
     };
   }, []);
 
@@ -800,11 +810,54 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     }
   }, [enabled, canAccessLeads, teamMembers]);
 
+  const fetchLeadSuggestions = useCallback(async () => {
+    if (!isSupabaseConfigured || !enabled || !canAccessLeads) {
+      setLeadSuggestions([]);
+      return;
+    }
+    try {
+      const { data, error: sugErr } = await (supabase.from('instagram_lead_suggestions') as any)
+        .select('*')
+        .eq('status', 'pending')
+        .order('created_at', { ascending: false });
+
+      if (sugErr) {
+        if (
+          isMissingOptionalRelationError(sugErr) ||
+          sugErr.code === 'PGRST205' ||
+          String(sugErr.message || '').toLowerCase().includes('schema cache')
+        ) {
+          setLeadSuggestions([]);
+          return;
+        }
+        console.error('Error fetching Instagram lead suggestions:', sugErr);
+        return;
+      }
+
+      const mapped: InstagramLeadSuggestion[] = (data || []).map((row: any) => ({
+        id: row.id,
+        sourceItemId: row.source_item_id ?? null,
+        igCommentId: row.ig_comment_id,
+        igUsername: row.ig_username,
+        commentText: row.comment_text,
+        postUrl: row.post_url ?? null,
+        matchedKeyword: row.matched_keyword,
+        status: (row.status || 'pending') as InstagramLeadSuggestion['status'],
+        convertedLeadId: row.converted_lead_id ?? null,
+        createdAt: row.created_at,
+      }));
+      setLeadSuggestions(mapped);
+    } catch (e) {
+      console.error('Failed to fetch Instagram lead suggestions:', e);
+    }
+  }, [enabled, canAccessLeads]);
+
   // Initial load gated strictly on authorized session and permissions
   useEffect(() => {
     if (!enabled || (isSupabaseConfigured && !userId)) {
       setItems([]);
       setLeads([]);
+      setLeadSuggestions([]);
       setTeamMembers(defaultTeamMembers);
       setError(null);
       setDbTablesMissing(false);
@@ -833,6 +886,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
           refreshMentionCandidates(),
           fetchReferenceLibrary(),
           canAccessLeads ? fetchLeads(members) : Promise.resolve(setLeads([])),
+          canAccessLeads ? fetchLeadSuggestions() : Promise.resolve(setLeadSuggestions([])),
         ]);
       } catch {
         // Handled
@@ -848,7 +902,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     return () => {
       cancelled = true;
     };
-  }, [userId, enabled, canAccessLeads, fetchItems, fetchTeamMembers, refreshMentionCandidates]);
+  }, [userId, enabled, canAccessLeads, fetchItems, fetchTeamMembers, refreshMentionCandidates, fetchLeadSuggestions]);
 
   // Single deduplicated Realtime sync channel for item updates and live comment threads.
   // Note: `supabase_realtime` publishes `activity_events` and `item_comments` (not `items` or child tables).
@@ -1220,6 +1274,20 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     };
 
     const next = { ...defaultItem, ...preset };
+    const taskTemplates = defaultTasksByContentType[next.type] || [];
+    if (!next.tasks || next.tasks.length === 0) {
+      next.tasks = taskTemplates.map((tpl, idx) => ({
+        id: `task-${Date.now()}-${idx}`,
+        itemId: next.id,
+        roleLabel: tpl.roleLabel,
+        assigneeId: null,
+        status: 'pending' as ItemTaskStatus,
+        isRequired: tpl.isRequired,
+        sortOrder: idx,
+        updatedBy: null,
+        updatedAt: new Date().toISOString(),
+      }));
+    }
 
     if (!isSupabaseConfigured) {
       setItems((v) => [...v, next]);
@@ -1274,6 +1342,35 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         text_on_screen: '',
         sort_order: 0,
       });
+
+      // Seed default tasks for this content type
+      const dbTaskTemplates = defaultTasksByContentType[created.content_type] || [];
+      if (dbTaskTemplates.length > 0) {
+        const tasksToInsert = dbTaskTemplates.map((tpl, idx) => ({
+          item_id: created.id,
+          role_label: tpl.roleLabel,
+          status: 'pending',
+          is_required: tpl.isRequired,
+          sort_order: idx,
+          updated_by: userId,
+        }));
+        const { data: insertedTasks, error: tasksErr } = await (supabase.from('item_tasks') as any)
+          .insert(tasksToInsert)
+          .select('*');
+        if (!tasksErr && Array.isArray(insertedTasks)) {
+          next.tasks = insertedTasks.map((t: any) => ({
+            id: t.id,
+            itemId: t.item_id,
+            roleLabel: t.role_label,
+            assigneeId: t.assignee_id ?? null,
+            status: (t.status || 'pending') as ItemTaskStatus,
+            isRequired: Boolean(t.is_required),
+            sortOrder: Number(t.sort_order ?? 0),
+            updatedBy: t.updated_by ?? null,
+            updatedAt: t.updated_at,
+          }));
+        }
+      }
 
       // Persist any references selected during item creation
       if (next.references.length > 0) {
@@ -1754,6 +1851,89 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
       console.error('Error deleting lead from Supabase:', e);
       throw e;
     }
+  };
+
+  const scanLeadComments = async (): Promise<{
+    ok: boolean;
+    status?: string;
+    inserted?: number;
+    scanned?: number;
+    error?: string;
+  }> => {
+    if (!enabled || !canAccessLeads || !canWrite) {
+      return { ok: false, error: 'Unauthorized: lead write permission required.' };
+    }
+    if (!isSupabaseConfigured) {
+      return {
+        ok: false,
+        status: 'not_configured',
+        error: 'Demo mode: Meta Graph API comment scanning is not connected.',
+      };
+    }
+    const { data: sessionData } = await supabase.auth.getSession();
+    const token = sessionData.session?.access_token;
+    if (!token) {
+      return { ok: false, error: 'Sign in required to scan Instagram comments.' };
+    }
+    const response = await fetch('/api/instagram/sync-lead-comments', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({}),
+    });
+    const result = await response.json().catch(() => ({
+      ok: false,
+      status: 'error',
+      error: `Lead comment sync endpoint returned HTTP ${response.status}.`,
+    }));
+    await fetchLeadSuggestions();
+    return result;
+  };
+
+  const addSuggestionToLeads = async (suggestionId: string): Promise<Lead | null> => {
+    if (!enabled || !canAccessLeads || !canWrite) {
+      throw new Error('Unauthorized: lead write permission required.');
+    }
+    const suggestion = leadSuggestions.find((s) => s.id === suggestionId);
+    if (!suggestion) {
+      throw new Error('Lead suggestion not found.');
+    }
+    const createdLead = await addLead({
+      name: `@${suggestion.igUsername}`,
+      contact: `instagram.com/${suggestion.igUsername}`,
+      source: 'Organic',
+      notes: `IG comment (${suggestion.matchedKeyword}): "${suggestion.commentText}"${suggestion.postUrl ? ` — ${suggestion.postUrl}` : ''}`,
+    });
+    if (!createdLead) return null;
+
+    if (isSupabaseConfigured) {
+      const { error: updErr } = await (supabase.from('instagram_lead_suggestions') as any)
+        .update({ status: 'added', converted_lead_id: createdLead.id })
+        .eq('id', suggestionId);
+      if (updErr && !isMissingOptionalRelationError(updErr)) {
+        console.error('Error marking lead suggestion as added:', updErr);
+      }
+    }
+    setLeadSuggestions((prev) => prev.filter((s) => s.id !== suggestionId));
+    return createdLead;
+  };
+
+  const dismissLeadSuggestion = async (suggestionId: string): Promise<void> => {
+    if (!enabled || !canAccessLeads || !canWrite) {
+      throw new Error('Unauthorized: lead write permission required.');
+    }
+    if (isSupabaseConfigured) {
+      const { error: updErr } = await (supabase.from('instagram_lead_suggestions') as any)
+        .update({ status: 'dismissed' })
+        .eq('id', suggestionId);
+      if (updErr && !isMissingOptionalRelationError(updErr)) {
+        console.error('Error dismissing lead suggestion:', updErr);
+        throw updErr;
+      }
+    }
+    setLeadSuggestions((prev) => prev.filter((s) => s.id !== suggestionId));
   };
 
   const uploadAsset = async (itemId: string, file: File, versionLabel: string) => {
@@ -2260,6 +2440,172 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
       await fetchItems();
       return result as { ok: boolean; status?: string; error?: string };
     },
+    stageMediaForPublish: async (
+      itemId: string,
+      input: { driveUrl?: string; file?: File }
+    ): Promise<{ ok: boolean; stagedMediaUrl?: string; stagedMediaPath?: string; error?: string }> => {
+      if (!enabled || !canWrite) {
+        return { ok: false, error: 'Unauthorized: write permission required.' };
+      }
+      if (!isSupabaseConfigured) {
+        if (input.file) {
+          const mockPath = `${itemId}/${Date.now()}-${input.file.name}`;
+          const mockUrl = `https://demo.local/publish-staging/${mockPath}`;
+          setItems((prev) =>
+            prev.map((it) =>
+              it.id === itemId ? { ...it, stagedMediaUrl: mockUrl, stagedMediaPath: mockPath } : it
+            )
+          );
+          return { ok: true, stagedMediaUrl: mockUrl, stagedMediaPath: mockPath };
+        }
+        if (input.driveUrl?.trim()) {
+          const driveUrl = input.driveUrl.trim();
+          setItems((prev) =>
+            prev.map((it) =>
+              it.id === itemId
+                ? { ...it, stagedMediaUrl: driveUrl, stagedMediaPath: 'demo-drive-staged' }
+                : it
+            )
+          );
+          return { ok: true, stagedMediaUrl: driveUrl, stagedMediaPath: 'demo-drive-staged' };
+        }
+        return { ok: false, error: 'Provide either a file or a Google Drive URL.' };
+      }
+
+      if (input.file) {
+        const storagePath = `${itemId}/${Date.now()}-${input.file.name}`;
+        const { error: uploadErr } = await supabase.storage
+          .from('publish-staging')
+          .upload(storagePath, input.file, {
+            contentType: input.file.type || undefined,
+            upsert: true,
+          });
+        if (uploadErr) {
+          return { ok: false, error: uploadErr.message || 'Failed to upload media to publish-staging.' };
+        }
+        const { data: urlData } = supabase.storage.from('publish-staging').getPublicUrl(storagePath);
+        const publicUrl = urlData?.publicUrl;
+        if (!publicUrl) {
+          return { ok: false, error: 'Failed to resolve public URL for staged media.' };
+        }
+        const { error: updErr } = await supabase
+          .from('items')
+          .update({ staged_media_url: publicUrl, staged_media_path: storagePath } as any)
+          .eq('id', itemId);
+        if (updErr) {
+          return { ok: false, error: updErr.message || 'Failed to save staged media URL on item.' };
+        }
+        await fetchItems();
+        return { ok: true, stagedMediaUrl: publicUrl, stagedMediaPath: storagePath };
+      }
+
+      if (input.driveUrl?.trim()) {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const token = sessionData.session?.access_token;
+        if (!token) {
+          return { ok: false, error: 'Sign in required to stage media.' };
+        }
+        const response = await fetch('/api/instagram/stage-media', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ itemId, driveUrl: input.driveUrl.trim() }),
+        });
+        const result = await response.json().catch(() => ({
+          ok: false,
+          error: `Stage endpoint returned HTTP ${response.status}.`,
+        }));
+        if (!response.ok || !result?.ok) {
+          return { ok: false, error: result?.error || `Failed to stage Drive media (${response.status}).` };
+        }
+        await fetchItems();
+        return {
+          ok: true,
+          stagedMediaUrl: result.stagedMediaUrl,
+          stagedMediaPath: result.stagedMediaPath,
+        };
+      }
+
+      return { ok: false, error: 'Provide either a file or a Google Drive URL.' };
+    },
+    toggleAutoPublish: async (
+      itemId: string,
+      nextEnabled: boolean
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!enabled || !canWrite) {
+        return { ok: false, error: 'Unauthorized: write permission required.' };
+      }
+      const targetItem = itemsRef.current.find((it) => it.id === itemId);
+      const needsKey = nextEnabled && !targetItem?.publishIdempotencyKey;
+      const generatedKey = needsKey
+        ? typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `pub-${itemId}-${Date.now()}`
+        : undefined;
+
+      if (!isSupabaseConfigured) {
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === itemId
+              ? {
+                  ...it,
+                  autoPublishEnabled: nextEnabled,
+                  publishIdempotencyKey: generatedKey ?? it.publishIdempotencyKey ?? null,
+                }
+              : it
+          )
+        );
+        return { ok: true };
+      }
+
+      const patch: Record<string, any> = {
+        auto_publish_enabled: nextEnabled,
+      };
+      if (generatedKey) {
+        patch.publish_idempotency_key = generatedKey;
+      }
+      const { error: updErr } = await supabase.from('items').update(patch).eq('id', itemId);
+      if (updErr) {
+        return { ok: false, error: updErr.message || 'Failed to update auto-publish setting.' };
+      }
+      await fetchItems();
+      return { ok: true };
+    },
+    triggerPublishScheduled: async (): Promise<{
+      ok: boolean;
+      status?: string;
+      published?: number;
+      failed?: number;
+      error?: string;
+    }> => {
+      if (!enabled || !canWrite) {
+        return { ok: false, error: 'Unauthorized: write permission required.' };
+      }
+      if (!isSupabaseConfigured) {
+        return { ok: false, status: 'not_configured', error: 'Demo mode: Meta Graph API not connected.' };
+      }
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (!token) {
+        return { ok: false, error: 'Sign in required to trigger scheduled publishing.' };
+      }
+      const response = await fetch('/api/instagram/publish-scheduled', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      const result = await response.json().catch(() => ({
+        ok: false,
+        status: 'error',
+        error: `Publish endpoint returned HTTP ${response.status}.`,
+      }));
+      await fetchItems();
+      return result;
+    },
     upsertCaseStudy: async (
       itemId: string,
       input: { challenge: string; execution: string; outcomeSummary: string; status: CaseStudyStatus }
@@ -2402,5 +2748,10 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     refreshTeamMembers: fetchTeamMembers,
     refreshItems: fetchItems,
     refreshLeads: fetchLeads,
+    leadSuggestions,
+    fetchLeadSuggestions,
+    scanLeadComments,
+    addSuggestionToLeads,
+    dismissLeadSuggestion,
   };
 }
