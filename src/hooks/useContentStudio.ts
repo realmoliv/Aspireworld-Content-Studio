@@ -2560,7 +2560,10 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         return { ok: true };
       }
 
-      const patch: Record<string, any> = {
+      const patch: {
+        auto_publish_enabled: boolean;
+        publish_idempotency_key?: string;
+      } = {
         auto_publish_enabled: nextEnabled,
       };
       if (generatedKey) {

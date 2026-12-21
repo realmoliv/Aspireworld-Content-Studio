@@ -927,7 +927,9 @@ function ContentStudioApp() {
                 setToast={setToast}
                 leadSuggestions={studio.leadSuggestions}
                 onScanLeadComments={studio.scanLeadComments}
-                onAddSuggestionToLeads={studio.addSuggestionToLeads}
+                onAddSuggestionToLeads={async (suggestionId) => {
+                  await studio.addSuggestionToLeads(suggestionId);
+                }}
                 onDismissLeadSuggestion={studio.dismissLeadSuggestion}
                 onAddLead={async (input) => {
                   if (!canAccessLeads || !canWrite) return;
@@ -1118,7 +1120,9 @@ function ContentStudioApp() {
             studio.syncInstagramMetrics(selected.id, selected.publishedUrl || undefined)
           }
           onStageMedia={(input) => studio.stageMediaForPublish(selected.id, input)}
-          onToggleAutoPublish={(nextEnabled) => studio.toggleAutoPublish(selected.id, nextEnabled)}
+          onToggleAutoPublish={async (nextEnabled) => {
+            await studio.toggleAutoPublish(selected.id, nextEnabled);
+          }}
           onTriggerPublishScheduled={() => studio.triggerPublishScheduled()}
           onAddExternalAsset={async (input) => {
             if (!canWrite) {
