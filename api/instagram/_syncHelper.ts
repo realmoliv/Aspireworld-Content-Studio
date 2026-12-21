@@ -30,6 +30,36 @@ export function getSupabaseAdmin(): SupabaseClient | null {
   });
 }
 
+export async function verifyStudioBearerUser(
+  supabaseAdmin: SupabaseClient,
+  rawAuthHeader: unknown,
+  allowedRoles: readonly string[],
+  forbiddenError: string
+): Promise<{ ok: boolean; userId: string; role: string; status: number; error: string }> {
+  const authHeader = String(rawAuthHeader || '');
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token) {
+    return { ok: false, userId: '', role: '', status: 401, error: 'Authentication required.' };
+  }
+
+  const { data: userRes, error: authErr } = await (supabaseAdmin.auth as any).getUser(token);
+  if (authErr || !userRes?.user?.id) {
+    return { ok: false, userId: '', role: '', status: 401, error: 'Invalid or expired session.' };
+  }
+
+  const { data: profile } = await supabaseAdmin
+    .from('profiles')
+    .select('id, role, is_active')
+    .eq('id', userRes.user.id)
+    .single();
+
+  if (!profile || profile.is_active !== true || !allowedRoles.includes(profile.role)) {
+    return { ok: false, userId: '', role: '', status: 403, error: forbiddenError };
+  }
+
+  return { ok: true, userId: String(userRes.user.id), role: String(profile.role), status: 200, error: '' };
+}
+
 async function resolveInstagramMedia(
   igUserId: string,
   accessToken: string,

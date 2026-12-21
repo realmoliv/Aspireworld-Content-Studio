@@ -1,4 +1,4 @@
-import { getSupabaseAdmin, syncItemInstagramMetrics } from './_syncHelper.js';
+import { getSupabaseAdmin, syncItemInstagramMetrics, verifyStudioBearerUser } from './_syncHelper.js';
 
 export default async function handler(req: any, res: any) {
   if (req.method !== 'POST') {
@@ -15,25 +15,14 @@ export default async function handler(req: any, res: any) {
     });
   }
 
-  const authHeader = String(req.headers?.authorization || '');
-  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-  if (!token) {
-    return res.status(401).json({ ok: false, error: 'Authentication required.' });
-  }
-
-  const { data: userRes, error: authErr } = await supabaseAdmin.auth.getUser(token);
-  if (authErr || !userRes?.user) {
-    return res.status(401).json({ ok: false, error: 'Invalid or expired session.' });
-  }
-
-  const { data: profile } = await supabaseAdmin
-    .from('profiles')
-    .select('id, role, is_active')
-    .eq('id', userRes.user.id)
-    .single();
-
-  if (!profile || profile.is_active !== true || !['admin', 'editor'].includes(profile.role)) {
-    return res.status(403).json({ ok: false, error: 'Only active admins or editors can trigger metrics sync.' });
+  const auth = await verifyStudioBearerUser(
+    supabaseAdmin,
+    req.headers?.authorization,
+    ['admin', 'editor'],
+    'Only active admins or editors can trigger metrics sync.'
+  );
+  if (!auth.ok) {
+    return res.status(auth.status).json({ ok: false, error: auth.error });
   }
 
   const itemId = String(req.body?.itemId || '').trim();
@@ -59,7 +48,7 @@ export default async function handler(req: any, res: any) {
       published_url: overrideUrl || itemRow.published_url,
       ig_media_id: itemRow.ig_media_id,
     },
-    userRes.user.id
+    auth.userId
   );
 
   return res.status(200).json(result);

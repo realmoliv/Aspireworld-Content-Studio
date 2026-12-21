@@ -1,4 +1,4 @@
-import { getSupabaseAdmin } from './_syncHelper.js';
+import { getSupabaseAdmin, verifyStudioBearerUser } from './_syncHelper.js';
 
 const VIDEO_CONTENT_TYPES = new Set(['Reel', 'Feed Video', 'UGC Video']);
 const MAX_POLL_ATTEMPTS = 10;
@@ -28,23 +28,14 @@ async function authorizeRequest(req: any, supabaseAdmin: NonNullable<ReturnType<
     return { authorized: true as const };
   }
 
-  const { data: userRes, error: authErr } = await supabaseAdmin.auth.getUser(token);
-  if (authErr || !userRes?.user) {
-    return { authorized: false as const, status: 401, error: 'Invalid or expired session.' };
-  }
-
-  const { data: profile } = await supabaseAdmin
-    .from('profiles')
-    .select('id, role, is_active')
-    .eq('id', userRes.user.id)
-    .single();
-
-  if (!profile || profile.is_active !== true || !['admin', 'editor'].includes(profile.role)) {
-    return {
-      authorized: false as const,
-      status: 403,
-      error: 'Only active admins or editors can trigger scheduled publishing.',
-    };
+  const auth = await verifyStudioBearerUser(
+    supabaseAdmin,
+    req.headers?.authorization,
+    ['admin', 'editor'],
+    'Only active admins or editors can trigger scheduled publishing.'
+  );
+  if (!auth.ok) {
+    return { authorized: false as const, status: auth.status, error: auth.error };
   }
 
   return { authorized: true as const };
