@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ContentType, Item, Pillar, Status, TeamMember } from '@/types';
+import type { ContentType, Item, Pillar, ReferenceItem, Status, TeamMember } from '@/types';
 import { Avatar, Button, Field, Input, Select, Textarea } from '@/components/ui';
 import { CalendarDatePicker } from '@/components/ui/CalendarDatePicker';
 import {
@@ -22,6 +22,7 @@ interface AddItemDrawerProps {
   defaultMonth: string;
   preset?: Partial<Item>;
   teamMembers: TeamMember[];
+  referenceLibrary?: ReferenceItem[];
   onClose: () => void;
   onCreate: (draft: Partial<Item>) => Promise<void>;
 }
@@ -31,6 +32,7 @@ export function AddItemDrawer({
   defaultMonth,
   preset,
   teamMembers,
+  referenceLibrary = [],
   onClose,
   onCreate,
 }: AddItemDrawerProps) {
@@ -48,6 +50,9 @@ export function AddItemDrawer({
   const [status, setStatus] = useState<Status>('Idea');
   const [priority, setPriority] = useState('Normal');
   const [brief, setBrief] = useState('');
+  const [selectedRefs, setSelectedRefs] = useState<ReferenceItem[]>([]);
+  const [manualRefLabel, setManualRefLabel] = useState('');
+  const [manualRefUrl, setManualRefUrl] = useState('');
   const [attemptedSubmit, setAttemptedSubmit] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -72,6 +77,9 @@ export function AddItemDrawer({
     setStatus((preset?.status as Status) || 'Idea');
     setPriority(preset?.priority || 'Normal');
     setBrief(preset?.brief || '');
+    setSelectedRefs(preset?.references ? [...preset.references] : []);
+    setManualRefLabel('');
+    setManualRefUrl('');
     setAttemptedSubmit(false);
     setSubmitError(null);
     setIsSubmitting(false);
@@ -170,6 +178,7 @@ export function AddItemDrawer({
         status,
         priority,
         brief: finalBrief,
+        references: selectedRefs,
       });
     } catch (err: any) {
       setSubmitError(err?.message || 'Unable to create item. Your inputs have been preserved.');
@@ -449,6 +458,120 @@ export function AddItemDrawer({
                 placeholder="One clear goal, hook, or production direction..."
                 onChange={(e) => setBrief(e.target.value)}
               />
+            </Field>
+
+            <Field label="SOURCE / MATERIAL REFERENCES (OPTIONAL)" className="span-2">
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                {referenceLibrary.length > 0 && (
+                  <Select
+                    aria-label="Pick from Reference Library"
+                    value=""
+                    disabled={isSubmitting}
+                    onChange={(e) => {
+                      const key = e.target.value;
+                      if (!key) return;
+                      const match = referenceLibrary.find((r) => (r.id || r.url) === key);
+                      if (!match) return;
+                      const exists = selectedRefs.some(
+                        (r) =>
+                          (match.id && r.libraryRefId === match.id) ||
+                          (match.url && r.url.trim() === match.url.trim())
+                      );
+                      if (exists) return;
+                      setSelectedRefs((prev) => [
+                        ...prev,
+                        {
+                          libraryRefId: match.id ?? null,
+                          label: match.label,
+                          url: match.url,
+                          type: match.type || 'Inspiration',
+                          instruction: match.instruction || '',
+                          pillar: match.pillar,
+                        },
+                      ]);
+                    }}
+                  >
+                    <option value="">+ Select from Reference Library...</option>
+                    {referenceLibrary.map((lib, idx) => (
+                      <option key={lib.id || lib.url || idx} value={lib.id || lib.url}>
+                        {lib.label} ({lib.type})
+                      </option>
+                    ))}
+                  </Select>
+                )}
+                <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                  <Input
+                    placeholder="New source label"
+                    value={manualRefLabel}
+                    disabled={isSubmitting}
+                    onChange={(e) => setManualRefLabel(e.target.value)}
+                    style={{ flex: '1 1 140px' }}
+                  />
+                  <Input
+                    placeholder="https://..."
+                    value={manualRefUrl}
+                    disabled={isSubmitting}
+                    onChange={(e) => setManualRefUrl(e.target.value)}
+                    style={{ flex: '2 1 200px' }}
+                  />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={isSubmitting || !manualRefLabel.trim() || !manualRefUrl.trim()}
+                    onClick={() => {
+                      const cleanUrl = manualRefUrl.trim();
+                      if (selectedRefs.some((r) => r.url.trim() === cleanUrl)) return;
+                      setSelectedRefs((prev) => [
+                        ...prev,
+                        {
+                          label: manualRefLabel.trim(),
+                          url: cleanUrl,
+                          type: 'Inspiration',
+                          instruction: '',
+                        },
+                      ]);
+                      setManualRefLabel('');
+                      setManualRefUrl('');
+                    }}
+                  >
+                    + ADD
+                  </Button>
+                </div>
+                {selectedRefs.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                    {selectedRefs.map((r, idx) => (
+                      <div
+                        key={r.libraryRefId || r.url || idx}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: '0.35rem 0.5rem',
+                          background: 'var(--surface-2)',
+                          borderRadius: '4px',
+                          fontSize: '0.78rem',
+                        }}
+                      >
+                        <span>
+                          <strong>{r.label}</strong> · {r.type}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedRefs((prev) => prev.filter((_, i) => i !== idx))}
+                          style={{
+                            background: 'transparent',
+                            border: 'none',
+                            color: 'var(--red)',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </Field>
           </div>
 

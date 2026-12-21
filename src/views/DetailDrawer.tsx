@@ -1,5 +1,20 @@
 import { useState, useEffect, useRef } from 'react';
-import type { Item, ContentType, Pillar, TeamMember, CommentItem } from '@/types';
+import type { Item, ContentType, Pillar, TeamMember, CommentItem, ReferenceItem, ItemTaskStatus, SchedulingMethod, CaseStudyStatus } from '@/types';
+import {
+  COMMON_TIMEZONES,
+  SCHEDULING_METHODS,
+  buildMetricSnapshotInput,
+  canTransitionItemToReviewOrApproved,
+  doesContentTypeRequirePublishedUrl,
+  formatMetricValue,
+  formatScheduledDateTime,
+  isAwaitingPublicationConfirmation,
+  localDateTimeInZoneToUtcIso,
+  utcIsoToLocalDateTimeInZone,
+  validatePublishedUrl,
+  type MetricSnapshotInput,
+} from '@/lib/publishing';
+import { extractInstagramShortcode } from '@/lib/instagramSync';
 import { Button, Field, Input, Textarea, Select, Pill, Avatar } from '@/components/ui';
 import { AssetUploadManager } from '@/components/AssetUploadManager';
 import { MentionTextarea } from '@/components/MentionTextarea';
@@ -70,7 +85,7 @@ interface DetailDrawerProps {
   teamMembers?: TeamMember[];
   onClose: () => void;
   onUpdate: (patch: Partial<Item>) => void;
-  onApprove?: () => Promise<void>;
+  onApprove?: () => Promise<{ ok?: boolean; error?: string } | void>;
   onCopy: (key: keyof Item['copy'], value: string) => void;
   onDuplicate: () => void;
   onDuplicateNext: () => void;
@@ -81,7 +96,37 @@ interface DetailDrawerProps {
   isAdmin?: boolean;
   canDelete?: boolean;
   onUploadAsset?: (file: File, version: string) => Promise<any>;
+  onAddExternalAsset?: (input: { url: string; label?: string; version: string }) => Promise<any>;
   onDeleteAsset?: (assetId: string, storagePath?: string | null) => Promise<void>;
+  referenceLibrary?: ReferenceItem[];
+  onAddTask?: (input: { roleLabel: string; assigneeId?: string | null; isRequired?: boolean }) => Promise<any>;
+  onUpdateTask?: (
+    taskId: string,
+    patch: { status?: ItemTaskStatus; assigneeId?: string | null; isRequired?: boolean }
+  ) => Promise<void>;
+  onDeleteTask?: (taskId: string) => Promise<void>;
+  onScheduleItem?: (input: {
+    scheduledAt: string;
+    scheduledTimezone: string;
+    schedulingMethod: SchedulingMethod;
+    publisherId?: string | null;
+    reason?: string;
+  }) => Promise<void>;
+  onReportPublishingFailure?: (reason: string) => Promise<void>;
+  onConfirmPublication?: (input: {
+    actualPublishedAt: string;
+    publishedUrl?: string;
+    reason?: string;
+  }) => Promise<void>;
+  onUpdatePublishedUrl?: (input: { publishedUrl: string; reason: string }) => Promise<void>;
+  onUpsertCaseStudy?: (input: {
+    challenge: string;
+    execution: string;
+    outcomeSummary: string;
+    status: CaseStudyStatus;
+  }) => Promise<void>;
+  onAddMetricSnapshot?: (input: MetricSnapshotInput) => Promise<any>;
+  onSyncInstagramMetrics?: () => Promise<{ ok: boolean; status?: string; error?: string } | void>;
   onAddComment?: (
     text: string,
     selectedMentions?: SelectedMention[]
@@ -148,7 +193,19 @@ export function DetailDrawer({
   isAdmin = false,
   canDelete,
   onUploadAsset,
+  onAddExternalAsset,
   onDeleteAsset,
+  referenceLibrary = [],
+  onAddTask,
+  onUpdateTask,
+  onDeleteTask,
+  onScheduleItem,
+  onReportPublishingFailure,
+  onConfirmPublication,
+  onUpdatePublishedUrl,
+  onUpsertCaseStudy,
+  onAddMetricSnapshot,
+  onSyncInstagramMetrics,
   onAddComment,
   onEditComment,
   onDeleteComment,
@@ -185,6 +242,9 @@ export function DetailDrawer({
   const [excusingEventId, setExcusingEventId] = useState<string | null>(null);
   const [excuseReasonInput, setExcuseReasonInput] = useState('');
   const [excuseError, setExcuseError] = useState<string | null>(null);
+  const [confirmApproveOpen, setConfirmApproveOpen] = useState(false);
+  const [approving, setApproving] = useState(false);
+  const [approvalError, setApprovalError] = useState<string | null>(null);
 
   const isCarousel = item.type === 'Carousel';
 
@@ -199,6 +259,9 @@ export function DetailDrawer({
     setExcusingEventId(null);
     setExcuseReasonInput('');
     setExcuseError(null);
+    setConfirmApproveOpen(false);
+    setApproving(false);
+    setApprovalError(null);
     setComment('');
     setCreateSelectedMentions([]);
     setCommentSubmitting(false);
@@ -254,6 +317,153 @@ export function DetailDrawer({
     const text = `${item.title}\n${item.type} · ${item.pillar} · ${item.date} ${item.time}\n\nGOAL\n${item.goal}\n\nBRIEF\n${item.brief}\n\nON-SCREEN TEXT\n${item.copy.onScreen}\n\nCAPTION\n${item.copy.caption}\n\nCTA\n${item.copy.cta}\n\nSPECS\n${item.specs.join('\n')}`;
     navigator.clipboard?.writeText(text);
     setToast('Brief copied for sharing.');
+  };
+
+  const canApproveRole = Boolean(isAdmin || viewerRole?.isReviewer);
+  const isSelfAssigned = Boolean(viewerRole?.userId && item.assigneeId === viewerRole.userId);
+  const isPostApprovalStatus = ['Approved', 'Scheduled', 'Posted', 'Cancelled'].includes(item.status);
+  const canShowApproveAction =
+    item.status === 'In Review' && canApproveRole && Boolean(onApprove) && !isPostApprovalStatus;
+
+  // Phase 2: Contributor Tasks & Publishing Schedule local state
+  const [newTaskRole, setNewTaskRole] = useState('');
+  const [newTaskAssigneeId, setNewTaskAssigneeId] = useState('');
+  const [newTaskRequired, setNewTaskRequired] = useState(true);
+  const [taskOverrideChecked, setTaskOverrideChecked] = useState(false);
+  const [taskOverrideReason, setTaskOverrideReason] = useState('');
+  const [taskActionBusy, setTaskActionBusy] = useState(false);
+
+  const initialZone = item.scheduledTimezone || 'Asia/Kolkata';
+  const initialLocalSched = item.scheduledAt
+    ? utcIsoToLocalDateTimeInZone(item.scheduledAt, initialZone)
+    : { date: item.date || '', time: item.time || '18:30' };
+  const [schedDate, setSchedDate] = useState(initialLocalSched.date);
+  const [schedTime, setSchedTime] = useState(initialLocalSched.time || '18:30');
+  const [schedZone, setSchedZone] = useState(initialZone);
+  const [schedMethod, setSchedMethod] = useState<SchedulingMethod>(item.schedulingMethod || 'meta_business_suite');
+  const [schedPublisherId, setSchedPublisherId] = useState(item.publisherId || '');
+  const [schedReason, setSchedReason] = useState('');
+  const [failureReason, setFailureReason] = useState('');
+  const [schedBusy, setSchedBusy] = useState(false);
+  const [schedError, setSchedError] = useState<string | null>(null);
+
+  // Phase 3: Publication Confirmation, URL Correction & Case Study local state
+  const [showPublishConfirm, setShowPublishConfirm] = useState(false);
+  const [confirmPubDate, setConfirmPubDate] = useState(initialLocalSched.date);
+  const [confirmPubTime, setConfirmPubTime] = useState(initialLocalSched.time || '18:30');
+  const [confirmPubUrl, setConfirmPubUrl] = useState(item.publishedUrl || '');
+  const [confirmPubError, setConfirmPubError] = useState<string | null>(null);
+  const [confirmPubBusy, setConfirmPubBusy] = useState(false);
+
+  const [editUrlOpen, setEditUrlOpen] = useState(false);
+  const [nextPublishedUrl, setNextPublishedUrl] = useState(item.publishedUrl || '');
+  const [urlCorrectionReason, setUrlCorrectionReason] = useState('');
+  const [urlError, setUrlError] = useState<string | null>(null);
+
+  const [csChallenge, setCsChallenge] = useState(item.caseStudy?.challenge || '');
+  const [csExecution, setCsExecution] = useState(item.caseStudy?.execution || '');
+  const [csOutcome, setCsOutcome] = useState(item.caseStudy?.outcomeSummary || '');
+  const [csStatus, setCsStatus] = useState<CaseStudyStatus>(item.caseStudy?.status || 'draft');
+  const [csBusy, setCsBusy] = useState(false);
+
+  // Phase 4: Manual Analytics Snapshot local state
+  const [metricFields, setMetricFields] = useState({
+    views: '',
+    reach: '',
+    likes: '',
+    commentsCount: '',
+    shares: '',
+    saves: '',
+    profileVisits: '',
+    follows: '',
+    linkClicks: '',
+    avgWatchTimeSec: '',
+    notes: '',
+  });
+  const [metricBusy, setMetricBusy] = useState(false);
+  const [metricError, setMetricError] = useState<string | null>(null);
+  const [showManualMetrics, setShowManualMetrics] = useState(false);
+  const [syncBusy, setSyncBusy] = useState(false);
+
+  useEffect(() => {
+    const tz = item.scheduledTimezone || 'Asia/Kolkata';
+    const local = item.scheduledAt
+      ? utcIsoToLocalDateTimeInZone(item.scheduledAt, tz)
+      : { date: item.date || '', time: item.time || '18:30' };
+    setSchedDate(local.date);
+    setSchedTime(local.time || '18:30');
+    setSchedZone(tz);
+    setSchedMethod(item.schedulingMethod || 'meta_business_suite');
+    setSchedPublisherId(item.publisherId || '');
+    setSchedReason('');
+    setFailureReason('');
+    setSchedError(null);
+    setTaskOverrideChecked(false);
+    setTaskOverrideReason('');
+    setShowPublishConfirm(false);
+    setConfirmPubDate(local.date);
+    setConfirmPubTime(local.time || '18:30');
+    setConfirmPubUrl(item.publishedUrl || '');
+    setConfirmPubError(null);
+    setEditUrlOpen(false);
+    setNextPublishedUrl(item.publishedUrl || '');
+    setUrlCorrectionReason('');
+    setUrlError(null);
+    setCsChallenge(item.caseStudy?.challenge || '');
+    setCsExecution(item.caseStudy?.execution || '');
+    setCsOutcome(item.caseStudy?.outcomeSummary || '');
+    setCsStatus(item.caseStudy?.status || 'draft');
+    setMetricFields({
+      views: '',
+      reach: '',
+      likes: '',
+      commentsCount: '',
+      shares: '',
+      saves: '',
+      profileVisits: '',
+      follows: '',
+      linkClicks: '',
+      avgWatchTimeSec: '',
+      notes: '',
+    });
+    setMetricError(null);
+    setShowManualMetrics(false);
+    setSyncBusy(false);
+  }, [item.id, item.scheduledAt, item.scheduledTimezone, item.schedulingMethod, item.publisherId, item.publishedUrl, item.caseStudy]);
+
+  const taskReadiness = canTransitionItemToReviewOrApproved(item.tasks || [], {
+    isAdminOverride: Boolean(isAdmin && taskOverrideChecked),
+    overrideReason: taskOverrideReason,
+  });
+  const awaitingConfirmation = isAwaitingPublicationConfirmation(item);
+
+  const openApproveConfirm = () => {
+    if (!canShowApproveAction || isSelfAssigned || approving) return;
+    setApprovalError(null);
+    setConfirmApproveOpen(true);
+  };
+
+  const handleConfirmApprove = async () => {
+    if (!onApprove || approving || !canShowApproveAction || isSelfAssigned) return;
+    setApproving(true);
+    setApprovalError(null);
+    try {
+      const res = await onApprove();
+      if (res && res.ok === false) {
+        const msg = res.error || 'Unable to approve item.';
+        setApprovalError(msg);
+        setToast(msg);
+        return;
+      }
+      setConfirmApproveOpen(false);
+      setToast('Item approved.');
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to approve item.';
+      setApprovalError(msg);
+      setToast(msg);
+    } finally {
+      setApproving(false);
+    }
   };
 
   const refreshCommentsThread = async () => {
@@ -611,8 +821,12 @@ export function DetailDrawer({
                     onChange={(e) => {
                       const nextStatus = e.target.value as any;
                       if (nextStatus === 'Approved') {
-                        if (onApprove) void onApprove();
-                        else setToast('Use the Approve Item action to approve items.');
+                        if (canShowApproveAction && !isSelfAssigned) openApproveConfirm();
+                        else setToast('Use the Approve Item action while item is In Review.');
+                        return;
+                      }
+                      if (nextStatus === 'In Review' && !taskReadiness.ok) {
+                        setToast(taskReadiness.reason);
                         return;
                       }
                       if (canWrite) onUpdate({ status: nextStatus });
@@ -624,21 +838,21 @@ export function DetailDrawer({
                       </option>
                     ))}
                   </Select>
-                  {item.status === 'In Review' &&
-                    (isAdmin || viewerRole?.isReviewer) &&
-                    onApprove && (
-                      <div style={{ marginTop: '8px' }}>
-                        <Button
-                          variant="primary"
-                          onClick={() => void onApprove()}
-                          disabled={Boolean(viewerRole?.userId && item.assigneeId === viewerRole.userId)}
-                        >
-                          {viewerRole?.userId && item.assigneeId === viewerRole.userId
-                            ? 'Self-Approval Prohibited'
+                  {canShowApproveAction && (
+                    <div style={{ marginTop: '8px' }}>
+                      <Button
+                        variant="primary"
+                        onClick={openApproveConfirm}
+                        disabled={isSelfAssigned || approving}
+                      >
+                        {isSelfAssigned
+                          ? 'Self-Approval Prohibited'
+                          : approving
+                            ? 'Approving...'
                             : 'Approve Item'}
-                        </Button>
-                      </div>
-                    )}
+                      </Button>
+                    </div>
+                  )}
                 </Field>
                 <Field label="GOAL">
                   <Select
@@ -673,7 +887,773 @@ export function DetailDrawer({
                 </Field>
               </div>
 
-              <DetailReferences item={item} onUpdate={onUpdate} canWrite={canWrite} />
+              <DetailReferences
+                item={item}
+                onUpdate={onUpdate}
+                canWrite={canWrite}
+                referenceLibrary={referenceLibrary}
+              />
+
+              {/* Phase 2: Contributor Tasks & Readiness */}
+              <div className="spec-block" style={{ marginTop: '14px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <div>
+                    <span className="eyebrow">CONTRIBUTOR READINESS</span>
+                    <h3>CONTRIBUTOR TASKS ({(item.tasks || []).length})</h3>
+                  </div>
+                  <Pill>{taskReadiness.ok ? 'READY' : 'TASKS PENDING'}</Pill>
+                </div>
+
+                {(item.tasks || []).length === 0 ? (
+                  <p className="muted" style={{ fontSize: '0.82rem', margin: '8px 0' }}>
+                    No contributor tasks assigned yet. Add optional or required tasks (e.g. Video Edit, Captions, Design).
+                  </p>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '8px' }}>
+                    {(item.tasks || []).map((t) => {
+                      const assigneeName =
+                        teamMembers.find((m) => m.id === t.assigneeId)?.full_name || 'Unassigned';
+                      return (
+                        <div
+                          key={t.id}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '8px',
+                            padding: '6px 8px',
+                            background: 'var(--surface-2)',
+                            border: '1px solid var(--line)',
+                            borderRadius: '4px',
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <div style={{ fontSize: '0.82rem' }}>
+                            <strong>{t.roleLabel}</strong> · {assigneeName}{' '}
+                            {t.isRequired ? <Pill>REQUIRED</Pill> : <Pill>OPTIONAL</Pill>}
+                          </div>
+                          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                            <select
+                              aria-label={`Status for ${t.roleLabel}`}
+                              className="input"
+                              style={{ padding: '2px 6px', fontSize: '0.76rem', width: 'auto' }}
+                              disabled={!canWrite || !onUpdateTask || taskActionBusy}
+                              value={t.status}
+                              onChange={async (e) => {
+                                if (!onUpdateTask) return;
+                                setTaskActionBusy(true);
+                                try {
+                                  await onUpdateTask(t.id, { status: e.target.value as ItemTaskStatus });
+                                } catch (err: any) {
+                                  setToast(err?.message || 'Unable to update task.');
+                                } finally {
+                                  setTaskActionBusy(false);
+                                }
+                              }}
+                            >
+                              <option value="pending">Pending</option>
+                              <option value="in_progress">In Progress</option>
+                              <option value="done">Done</option>
+                              <option value="skipped">Skipped</option>
+                            </select>
+                            {canWrite && onDeleteTask && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                style={{ padding: '2px 6px', fontSize: '0.72rem' }}
+                                disabled={taskActionBusy}
+                                onClick={async () => {
+                                  setTaskActionBusy(true);
+                                  try {
+                                    await onDeleteTask(t.id);
+                                  } catch (err: any) {
+                                    setToast(err?.message || 'Unable to delete task.');
+                                  } finally {
+                                    setTaskActionBusy(false);
+                                  }
+                                }}
+                              >
+                                ✕
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {!taskReadiness.ok && (
+                  <div style={{ marginTop: '8px', fontSize: '0.78rem', color: 'var(--amber, #f59e0b)' }}>
+                    <strong>Readiness gate:</strong> {taskReadiness.reason}
+                    {isAdmin && (
+                      <div style={{ marginTop: '6px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--white)' }}>
+                          <input
+                            type="checkbox"
+                            checked={taskOverrideChecked}
+                            onChange={(e) => setTaskOverrideChecked(e.target.checked)}
+                          />
+                          <span>Admin override readiness gate</span>
+                        </label>
+                        {taskOverrideChecked && (
+                          <Input
+                            placeholder="Override reason (min 5 chars)..."
+                            value={taskOverrideReason}
+                            onChange={(e) => setTaskOverrideReason(e.target.value)}
+                          />
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {canWrite && onAddTask && (
+                  <div style={{ display: 'flex', gap: '6px', marginTop: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <Input
+                      placeholder="Contributor role (e.g. Video Edit)"
+                      value={newTaskRole}
+                      disabled={taskActionBusy}
+                      onChange={(e) => setNewTaskRole(e.target.value)}
+                      style={{ flex: '1 1 140px' }}
+                    />
+                    <Select
+                      aria-label="Task assignee"
+                      value={newTaskAssigneeId}
+                      disabled={taskActionBusy}
+                      onChange={(e) => setNewTaskAssigneeId(e.target.value)}
+                      style={{ flex: '1 1 130px' }}
+                    >
+                      <option value="">Unassigned</option>
+                      {teamMembers.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.full_name}
+                        </option>
+                      ))}
+                    </Select>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.75rem' }}>
+                      <input
+                        type="checkbox"
+                        checked={newTaskRequired}
+                        disabled={taskActionBusy}
+                        onChange={(e) => setNewTaskRequired(e.target.checked)}
+                      />
+                      Required
+                    </label>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={taskActionBusy || !newTaskRole.trim()}
+                      onClick={async () => {
+                        setTaskActionBusy(true);
+                        try {
+                          await onAddTask({
+                            roleLabel: newTaskRole.trim(),
+                            assigneeId: newTaskAssigneeId || null,
+                            isRequired: newTaskRequired,
+                          });
+                          setNewTaskRole('');
+                          setNewTaskAssigneeId('');
+                          setNewTaskRequired(true);
+                        } catch (err: any) {
+                          setToast(err?.message || 'Unable to add task.');
+                        } finally {
+                          setTaskActionBusy(false);
+                        }
+                      }}
+                    >
+                      + ADD TASK
+                    </Button>
+                  </div>
+                )}
+              </div>
+
+              {/* Phase 2: Publishing & Schedule Lifecycle */}
+              <div className="spec-block" style={{ marginTop: '14px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <div>
+                    <span className="eyebrow">PUBLISHING LIFECYCLE</span>
+                    <h3>SCHEDULE &amp; TIMEZONE</h3>
+                  </div>
+                  {awaitingConfirmation && <Pill>AWAITING CONFIRMATION</Pill>}
+                  {item.status === 'Publishing Failed' && <Pill>PUBLISHING FAILED</Pill>}
+                </div>
+
+                {item.scheduledAt && (
+                  <p className="muted" style={{ fontSize: '0.8rem', margin: '6px 0' }}>
+                    Planned publish: <strong>{formatScheduledDateTime(item.scheduledAt, item.scheduledTimezone || 'Asia/Kolkata')}</strong> ({item.scheduledTimezone || 'Asia/Kolkata'})
+                  </p>
+                )}
+                {item.status === 'Publishing Failed' && item.publishingFailureReason && (
+                  <p style={{ fontSize: '0.8rem', color: 'var(--red)', margin: '6px 0' }}>
+                    <strong>Failure reason:</strong> {item.publishingFailureReason}
+                  </p>
+                )}
+
+                {canWrite && onScheduleItem && ['Approved', 'Scheduled', 'Publishing Failed'].includes(item.status) && (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px', marginTop: '8px' }}>
+                    <Field label="PUBLISH DATE">
+                      <Input type="date" value={schedDate} disabled={schedBusy} onChange={(e) => setSchedDate(e.target.value)} />
+                    </Field>
+                    <Field label="PUBLISH TIME">
+                      <Input type="time" value={schedTime} disabled={schedBusy} onChange={(e) => setSchedTime(e.target.value)} />
+                    </Field>
+                    <Field label="IANA TIMEZONE">
+                      <Select aria-label="Schedule timezone" value={schedZone} disabled={schedBusy} onChange={(e) => setSchedZone(e.target.value)}>
+                        {COMMON_TIMEZONES.map((tz) => (
+                          <option key={tz} value={tz}>{tz}</option>
+                        ))}
+                      </Select>
+                    </Field>
+                    <Field label="SCHEDULING METHOD">
+                      <Select aria-label="Scheduling method" value={schedMethod} disabled={schedBusy} onChange={(e) => setSchedMethod(e.target.value as SchedulingMethod)}>
+                        {SCHEDULING_METHODS.map((m) => (
+                          <option key={m.value} value={m.value}>{m.label}</option>
+                        ))}
+                      </Select>
+                    </Field>
+                    <Field label="PUBLISHER">
+                      <Select aria-label="Publisher" value={schedPublisherId} disabled={schedBusy} onChange={(e) => setSchedPublisherId(e.target.value)}>
+                        <option value="">Unassigned</option>
+                        {teamMembers.map((m) => (
+                          <option key={m.id} value={m.id}>{m.full_name}</option>
+                        ))}
+                      </Select>
+                    </Field>
+                    <Field label={item.status === 'Scheduled' ? 'RESCHEDULE REASON' : 'SCHEDULE NOTE (OPTIONAL)'}>
+                      <Input
+                        placeholder={item.status === 'Scheduled' ? 'Why was the publish slot moved?' : 'Optional note...'}
+                        value={schedReason}
+                        disabled={schedBusy}
+                        onChange={(e) => setSchedReason(e.target.value)}
+                      />
+                    </Field>
+                    <div style={{ gridColumn: '1 / -1', display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      <Button
+                        type="button"
+                        variant="primary"
+                        disabled={schedBusy || !schedDate || !schedTime}
+                        onClick={async () => {
+                          setSchedError(null);
+                          if (item.status === 'Scheduled' && schedReason.trim().length < 3) {
+                            setSchedError('Please provide a reschedule reason (min 3 characters).');
+                            return;
+                          }
+                          const utcIso = localDateTimeInZoneToUtcIso(schedDate, schedTime, schedZone);
+                          if (!utcIso) {
+                            setSchedError('Enter a valid date, time, and timezone.');
+                            return;
+                          }
+                          setSchedBusy(true);
+                          try {
+                            await onScheduleItem({
+                              scheduledAt: utcIso,
+                              scheduledTimezone: schedZone,
+                              schedulingMethod: schedMethod,
+                              publisherId: schedPublisherId || null,
+                              reason: schedReason.trim() || undefined,
+                            });
+                            setToast(item.status === 'Scheduled' ? 'Schedule updated.' : 'Item scheduled.');
+                            setSchedReason('');
+                          } catch (err: any) {
+                            setSchedError(err?.message || 'Unable to schedule item.');
+                          } finally {
+                            setSchedBusy(false);
+                          }
+                        }}
+                      >
+                        {schedBusy ? 'SAVING...' : item.status === 'Scheduled' ? 'RESCHEDULE' : 'SCHEDULE PUBLICATION'}
+                      </Button>
+                    </div>
+                    {schedError && (
+                      <div style={{ gridColumn: '1 / -1', color: 'var(--red)', fontSize: '0.78rem' }}>{schedError}</div>
+                    )}
+                  </div>
+                )}
+
+                {canWrite && onReportPublishingFailure && item.status === 'Scheduled' && (
+                  <div style={{ display: 'flex', gap: '6px', marginTop: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <Input
+                      placeholder="Report publishing failure reason..."
+                      value={failureReason}
+                      disabled={schedBusy}
+                      onChange={(e) => setFailureReason(e.target.value)}
+                      style={{ flex: '1 1 200px' }}
+                    />
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={schedBusy || failureReason.trim().length < 3}
+                      onClick={async () => {
+                        setSchedBusy(true);
+                        setSchedError(null);
+                        try {
+                          await onReportPublishingFailure(failureReason.trim());
+                          setFailureReason('');
+                          setToast('Marked as Publishing Failed.');
+                        } catch (err: any) {
+                          setSchedError(err?.message || 'Unable to report failure.');
+                        } finally {
+                          setSchedBusy(false);
+                        }
+                      }}
+                    >
+                      REPORT FAILURE
+                    </Button>
+                  </div>
+                )}
+
+                {(item.scheduleHistory || []).length > 0 && (
+                  <div style={{ marginTop: '10px' }}>
+                    <span className="eyebrow">SCHEDULE HISTORY</span>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '4px' }}>
+                      {(item.scheduleHistory || []).map((h) => (
+                        <div key={h.id} style={{ fontSize: '0.76rem', color: 'var(--grey)' }}>
+                          {formatScheduledDateTime(h.scheduledAt, h.scheduledTimezone)} · {h.schedulingMethod}
+                          {h.reason ? ` — "${h.reason}"` : ''}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Phase 3: Confirm Publication */}
+                {canWrite && onConfirmPublication && item.status === 'Scheduled' && (
+                  <div style={{ marginTop: '12px', paddingTop: '10px', borderTop: '1px solid var(--line)' }}>
+                    {!showPublishConfirm ? (
+                      <Button
+                        type="button"
+                        variant="primary"
+                        onClick={() => {
+                          setConfirmPubError(null);
+                          setShowPublishConfirm(true);
+                        }}
+                      >
+                        CONFIRM PUBLICATION
+                      </Button>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '10px', background: 'var(--surface-2)', border: '1px solid var(--line)', borderRadius: '4px' }}>
+                        <span className="eyebrow">CONFIRM PUBLICATION TO POSTED</span>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px' }}>
+                          <Field label="ACTUAL PUBLISH DATE">
+                            <Input type="date" value={confirmPubDate} disabled={confirmPubBusy} onChange={(e) => setConfirmPubDate(e.target.value)} />
+                          </Field>
+                          <Field label="ACTUAL PUBLISH TIME">
+                            <Input type="time" value={confirmPubTime} disabled={confirmPubBusy} onChange={(e) => setConfirmPubTime(e.target.value)} />
+                          </Field>
+                        </div>
+                        <Field
+                          label={
+                            doesContentTypeRequirePublishedUrl(item.type)
+                              ? 'PUBLISHED URL (REQUIRED)'
+                              : 'PUBLISHED URL (OPTIONAL FOR STORY)'
+                          }
+                        >
+                          <Input
+                            type="url"
+                            placeholder="https://www.instagram.com/reel/..."
+                            value={confirmPubUrl}
+                            disabled={confirmPubBusy}
+                            onChange={(e) => setConfirmPubUrl(e.target.value)}
+                          />
+                        </Field>
+                        {confirmPubError && (
+                          <div style={{ color: 'var(--red)', fontSize: '0.78rem' }}>{confirmPubError}</div>
+                        )}
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                          <Button
+                            type="button"
+                            variant="primary"
+                            disabled={confirmPubBusy || !confirmPubDate || !confirmPubTime}
+                            onClick={async () => {
+                              setConfirmPubError(null);
+                              const urlReq = doesContentTypeRequirePublishedUrl(item.type);
+                              const urlCheck = validatePublishedUrl(confirmPubUrl, { required: urlReq });
+                              if (!urlCheck.ok) {
+                                setConfirmPubError(urlCheck.error);
+                                return;
+                              }
+                              const utcIso = localDateTimeInZoneToUtcIso(
+                                confirmPubDate,
+                                confirmPubTime,
+                                item.scheduledTimezone || 'Asia/Kolkata'
+                              );
+                              if (!utcIso) {
+                                setConfirmPubError('Enter a valid publish date and time.');
+                                return;
+                              }
+                              setConfirmPubBusy(true);
+                              try {
+                                await onConfirmPublication({
+                                  actualPublishedAt: utcIso,
+                                  publishedUrl: urlCheck.url || undefined,
+                                });
+                                setShowPublishConfirm(false);
+                                setToast('Publication confirmed.');
+                              } catch (err: any) {
+                                setConfirmPubError(err?.message || 'Unable to confirm publication.');
+                              } finally {
+                                setConfirmPubBusy(false);
+                              }
+                            }}
+                          >
+                            {confirmPubBusy ? 'CONFIRMING...' : 'MARK AS POSTED'}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            disabled={confirmPubBusy}
+                            onClick={() => setShowPublishConfirm(false)}
+                          >
+                            CANCEL
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Phase 3: Published URL, Correction & History */}
+                {item.status === 'Posted' && (
+                  <div style={{ marginTop: '12px', paddingTop: '10px', borderTop: '1px solid var(--line)' }}>
+                    <span className="eyebrow">PUBLISHED RECORD</span>
+                    {item.actualPublishedAt && (
+                      <p className="muted" style={{ fontSize: '0.8rem', margin: '4px 0' }}>
+                        Published at: <strong>{formatScheduledDateTime(item.actualPublishedAt, item.scheduledTimezone || 'Asia/Kolkata')}</strong>
+                      </p>
+                    )}
+                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', marginTop: '4px' }}>
+                      {item.publishedUrl ? (
+                        <a
+                          href={item.publishedUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{ fontSize: '0.8rem', color: 'var(--red)', textDecoration: 'underline', wordBreak: 'break-all' }}
+                        >
+                          {item.publishedUrl} ↗
+                        </a>
+                      ) : (
+                        <span className="muted" style={{ fontSize: '0.8rem' }}>No external published URL attached</span>
+                      )}
+                      {canWrite && onUpdatePublishedUrl && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          onClick={() => {
+                            setUrlError(null);
+                            setEditUrlOpen((v) => !v);
+                          }}
+                        >
+                          {editUrlOpen ? 'CLOSE URL EDIT' : 'CORRECT URL'}
+                        </Button>
+                      )}
+                    </div>
+
+                    {editUrlOpen && onUpdatePublishedUrl && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '8px' }}>
+                        <Input
+                          type="url"
+                          placeholder="https://www.instagram.com/reel/..."
+                          value={nextPublishedUrl}
+                          onChange={(e) => setNextPublishedUrl(e.target.value)}
+                        />
+                        <Input
+                          placeholder="Reason for URL correction (min 3 chars)..."
+                          value={urlCorrectionReason}
+                          onChange={(e) => setUrlCorrectionReason(e.target.value)}
+                        />
+                        {urlError && <div style={{ color: 'var(--red)', fontSize: '0.78rem' }}>{urlError}</div>}
+                        <div>
+                          <Button
+                            type="button"
+                            variant="primary"
+                            onClick={async () => {
+                              setUrlError(null);
+                              const check = validatePublishedUrl(nextPublishedUrl, { required: true });
+                              if (!check.ok || !check.url) {
+                                setUrlError(check.ok ? 'Published URL is required.' : check.error);
+                                return;
+                              }
+                              if (urlCorrectionReason.trim().length < 3) {
+                                setUrlError('Reason is required (min 3 characters).');
+                                return;
+                              }
+                              try {
+                                await onUpdatePublishedUrl({
+                                  publishedUrl: check.url,
+                                  reason: urlCorrectionReason.trim(),
+                                });
+                                setEditUrlOpen(false);
+                                setUrlCorrectionReason('');
+                                setToast('Published URL updated.');
+                              } catch (err: any) {
+                                setUrlError(err?.message || 'Unable to update URL.');
+                              }
+                            }}
+                          >
+                            SAVE URL CORRECTION
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+
+                    {(item.urlHistory || []).length > 0 && (
+                      <div style={{ marginTop: '8px' }}>
+                        <span className="eyebrow">URL HISTORY</span>
+                        {(item.urlHistory || []).map((u) => (
+                          <div key={u.id} style={{ fontSize: '0.75rem', color: 'var(--grey)' }}>
+                            {u.publishedUrl} {u.reason ? `— "${u.reason}"` : ''}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Phase 3: Case Study Generator (reuses item data via source_item_id UNIQUE) */}
+              {item.status === 'Posted' && (
+                <div className="spec-block" style={{ marginTop: '14px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                    <div>
+                      <span className="eyebrow">CASE STUDY (LINKED TO ITEM)</span>
+                      <h3>CASE STUDY RECORD</h3>
+                    </div>
+                    <Pill>{(item.caseStudy?.status || csStatus).toUpperCase()}</Pill>
+                  </div>
+                  <p className="muted" style={{ fontSize: '0.78rem', margin: '6px 0' }}>
+                    Linked item: <strong>{item.title}</strong> · {item.references.length} references · {item.assets.length} assets
+                  </p>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <Field label="CHALLENGE">
+                      <Textarea
+                        rows={2}
+                        disabled={!canWrite || csBusy}
+                        placeholder="What problem or campaign goal did this piece address?"
+                        value={csChallenge}
+                        onChange={(e) => setCsChallenge(e.target.value)}
+                      />
+                    </Field>
+                    <Field label="EXECUTION">
+                      <Textarea
+                        rows={2}
+                        disabled={!canWrite || csBusy}
+                        placeholder="How was the creative executed?"
+                        value={csExecution}
+                        onChange={(e) => setCsExecution(e.target.value)}
+                      />
+                    </Field>
+                    <Field label="OUTCOME SUMMARY">
+                      <Textarea
+                        rows={2}
+                        disabled={!canWrite || csBusy}
+                        placeholder="Key results, audience response, or learnings..."
+                        value={csOutcome}
+                        onChange={(e) => setCsOutcome(e.target.value)}
+                      />
+                    </Field>
+                    {canWrite && onUpsertCaseStudy && (
+                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                        <Select
+                          aria-label="Case study status"
+                          value={csStatus}
+                          disabled={csBusy}
+                          onChange={(e) => setCsStatus(e.target.value as CaseStudyStatus)}
+                          style={{ width: 'auto' }}
+                        >
+                          <option value="draft">Draft</option>
+                          <option value="published">Published</option>
+                        </Select>
+                        <Button
+                          type="button"
+                          variant="primary"
+                          disabled={csBusy}
+                          onClick={async () => {
+                            setCsBusy(true);
+                            try {
+                              await onUpsertCaseStudy({
+                                challenge: csChallenge,
+                                execution: csExecution,
+                                outcomeSummary: csOutcome,
+                                status: csStatus,
+                              });
+                              setToast('Case study saved.');
+                            } catch (err: any) {
+                              setToast(err?.message || 'Unable to save case study.');
+                            } finally {
+                              setCsBusy(false);
+                            }
+                          }}
+                        >
+                          {csBusy ? 'SAVING...' : 'SAVE CASE STUDY'}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Phase 4 & 5: Automated Instagram Analytics Sync + Manual Fallback */}
+              {item.status === 'Posted' && (() => {
+                const isIgPost = Boolean(extractInstagramShortcode(item.publishedUrl));
+                const syncBadgeLabel =
+                  item.metricsSyncStatus === 'synced'
+                    ? 'AUTO-SYNCED'
+                    : item.metricsSyncStatus === 'not_configured'
+                      ? 'AWAITING META TOKEN'
+                      : item.metricsSyncStatus === 'error'
+                        ? 'SYNC ERROR'
+                        : isIgPost
+                          ? 'AUTO-SYNC READY'
+                          : 'NULL-SAFE';
+                return (
+                <div className="spec-block" style={{ marginTop: '14px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <div>
+                      <span className="eyebrow">INSTAGRAM PERFORMANCE ANALYTICS</span>
+                      <h3>METRIC SNAPSHOTS ({(item.metricSnapshots || []).length})</h3>
+                    </div>
+                    <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                      <Pill>{syncBadgeLabel}</Pill>
+                      {canWrite && isIgPost && onSyncInstagramMetrics && (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          disabled={syncBusy}
+                          onClick={async () => {
+                            setSyncBusy(true);
+                            try {
+                              const res = await onSyncInstagramMetrics();
+                              if (res && !res.ok) {
+                                setToast(res.error || 'Auto-sync unavailable.');
+                              } else {
+                                setToast('Instagram metrics synced.');
+                              }
+                            } catch (err: any) {
+                              setToast(err?.message || 'Unable to sync Instagram metrics.');
+                            } finally {
+                              setSyncBusy(false);
+                            }
+                          }}
+                        >
+                          {syncBusy ? 'SYNCING...' : 'SYNC NOW'}
+                        </Button>
+                      )}
+                      {canWrite && onAddMetricSnapshot && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          onClick={() => setShowManualMetrics((v) => !v)}
+                        >
+                          {showManualMetrics ? 'HIDE MANUAL' : 'MANUAL FALLBACK'}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+
+                  {item.metricsLastSyncedAt && (
+                    <p className="muted" style={{ fontSize: '0.76rem', margin: '4px 0' }}>
+                      Last auto-synced: <strong>{formatScheduledDateTime(item.metricsLastSyncedAt, item.scheduledTimezone || 'Asia/Kolkata')}</strong>
+                    </p>
+                  )}
+                  {item.metricsSyncError && (
+                    <p style={{ fontSize: '0.76rem', color: 'var(--grey)', margin: '4px 0' }}>
+                      {item.metricsSyncError}
+                    </p>
+                  )}
+
+                  {(item.metricSnapshots || []).length > 0 && (() => {
+                    const latest = (item.metricSnapshots || [])[0];
+                    return (
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: '6px', marginTop: '8px', padding: '8px', background: 'var(--surface-2)', border: '1px solid var(--line)', borderRadius: '4px' }}>
+                        <div><small className="muted">VIEWS</small><div><strong>{formatMetricValue(latest.views)}</strong></div></div>
+                        <div><small className="muted">REACH</small><div><strong>{formatMetricValue(latest.reach)}</strong></div></div>
+                        <div><small className="muted">LIKES</small><div><strong>{formatMetricValue(latest.likes)}</strong></div></div>
+                        <div><small className="muted">COMMENTS</small><div><strong>{formatMetricValue(latest.commentsCount)}</strong></div></div>
+                        <div><small className="muted">SHARES</small><div><strong>{formatMetricValue(latest.shares)}</strong></div></div>
+                        <div><small className="muted">SAVES</small><div><strong>{formatMetricValue(latest.saves)}</strong></div></div>
+                        <div><small className="muted">PROFILE VISITS</small><div><strong>{formatMetricValue(latest.profileVisits)}</strong></div></div>
+                        <div><small className="muted">FOLLOWS</small><div><strong>{formatMetricValue(latest.follows)}</strong></div></div>
+                        <div><small className="muted">LINK CLICKS</small><div><strong>{formatMetricValue(latest.linkClicks)}</strong></div></div>
+                        <div><small className="muted">AVG WATCH</small><div><strong>{formatMetricValue(latest.avgWatchTimeSec, 's')}</strong></div></div>
+                      </div>
+                    );
+                  })()}
+
+                  {canWrite && onAddMetricSnapshot && showManualMetrics && (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '6px', marginTop: '10px' }}>
+                      <Field label="VIEWS"><Input aria-label="Metric Views" placeholder="—" value={metricFields.views} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, views: e.target.value }))} /></Field>
+                      <Field label="REACH"><Input aria-label="Metric Reach" placeholder="—" value={metricFields.reach} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, reach: e.target.value }))} /></Field>
+                      <Field label="LIKES"><Input aria-label="Metric Likes" placeholder="—" value={metricFields.likes} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, likes: e.target.value }))} /></Field>
+                      <Field label="COMMENTS"><Input aria-label="Metric Comments" placeholder="—" value={metricFields.commentsCount} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, commentsCount: e.target.value }))} /></Field>
+                      <Field label="SHARES"><Input aria-label="Metric Shares" placeholder="—" value={metricFields.shares} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, shares: e.target.value }))} /></Field>
+                      <Field label="SAVES"><Input aria-label="Metric Saves" placeholder="—" value={metricFields.saves} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, saves: e.target.value }))} /></Field>
+                      <Field label="PROFILE VISITS"><Input aria-label="Metric Profile Visits" placeholder="—" value={metricFields.profileVisits} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, profileVisits: e.target.value }))} /></Field>
+                      <Field label="FOLLOWS"><Input aria-label="Metric Follows" placeholder="—" value={metricFields.follows} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, follows: e.target.value }))} /></Field>
+                      <Field label="LINK CLICKS"><Input aria-label="Metric Link Clicks" placeholder="—" value={metricFields.linkClicks} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, linkClicks: e.target.value }))} /></Field>
+                      <Field label="AVG WATCH (S)"><Input aria-label="Metric Avg Watch Time" placeholder="—" value={metricFields.avgWatchTimeSec} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, avgWatchTimeSec: e.target.value }))} /></Field>
+                      <Field label="SNAPSHOT NOTE" className="span-2">
+                        <Input placeholder="Optional note (e.g. 48h post-publish check)" value={metricFields.notes} disabled={metricBusy} onChange={(e) => setMetricFields((p) => ({ ...p, notes: e.target.value }))} />
+                      </Field>
+                      {metricError && (
+                        <div style={{ gridColumn: '1 / -1', color: 'var(--red)', fontSize: '0.78rem' }}>{metricError}</div>
+                      )}
+                      <div style={{ gridColumn: '1 / -1' }}>
+                        <Button
+                          type="button"
+                          variant="primary"
+                          disabled={metricBusy}
+                          onClick={async () => {
+                            setMetricError(null);
+                            const parsed = buildMetricSnapshotInput(metricFields);
+                            if (!parsed.ok) {
+                              setMetricError(parsed.error);
+                              return;
+                            }
+                            setMetricBusy(true);
+                            try {
+                              await onAddMetricSnapshot(parsed.data);
+                              setMetricFields({
+                                views: '',
+                                reach: '',
+                                likes: '',
+                                commentsCount: '',
+                                shares: '',
+                                saves: '',
+                                profileVisits: '',
+                                follows: '',
+                                linkClicks: '',
+                                avgWatchTimeSec: '',
+                                notes: '',
+                              });
+                              setToast('Metric snapshot saved.');
+                            } catch (err: any) {
+                              setMetricError(err?.message || 'Unable to save metric snapshot.');
+                            } finally {
+                              setMetricBusy(false);
+                            }
+                          }}
+                        >
+                          {metricBusy ? 'SAVING...' : 'SAVE METRIC SNAPSHOT'}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {(item.metricSnapshots || []).length > 0 && (
+                    <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                      <span className="eyebrow">SNAPSHOT HISTORY</span>
+                      {(item.metricSnapshots || []).map((s) => (
+                        <div key={s.id} style={{ fontSize: '0.76rem', color: 'var(--grey)' }}>
+                          {formatScheduledDateTime(s.capturedAt, item.scheduledTimezone || 'Asia/Kolkata')} · {s.source.toUpperCase()} · Views {formatMetricValue(s.views)} · Reach {formatMetricValue(s.reach)} · Likes {formatMetricValue(s.likes)}
+                          {s.notes ? ` — "${s.notes}"` : ''}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                );
+              })()}
 
               <div className="spec-block">
                 <span className="eyebrow">AUTO-ATTACHED SPECS</span>
@@ -858,6 +1838,7 @@ export function DetailDrawer({
               itemId={item.id}
               assets={item.assets || []}
               onUpload={onUploadAsset || (async () => {})}
+              onAddExternalLink={onAddExternalAsset}
               onDelete={onDeleteAsset || (async () => {})}
               canWrite={canWrite}
               isAdmin={isAdmin}
@@ -1181,26 +2162,49 @@ export function DetailDrawer({
                 )}
               </div>
 
-              {canWrite && (
+              {(canWrite || canShowApproveAction) && (
                 <div className="approval">
-                  <Button
-                    onClick={() => {
-                      onUpdate({ status: 'In Design/Edit' });
-                      setToast('Changes requested.');
-                    }}
-                  >
-                    REQUEST CHANGES
-                  </Button>
-                  <Button
-                    variant="primary"
-                    onClick={() => {
-                      onUpdate({ status: 'Approved' });
-                      setToast('Item approved.');
-                    }}
-                  >
-                    APPROVE
-                  </Button>
+                  {canWrite && !isPostApprovalStatus && item.status !== 'In Design/Edit' && (
+                    <Button
+                      onClick={() => {
+                        onUpdate({ status: 'In Design/Edit' });
+                        setToast('Changes requested.');
+                      }}
+                    >
+                      REQUEST CHANGES
+                    </Button>
+                  )}
+                  {item.status === 'Idea' && canWrite && (
+                    <Button
+                      variant="secondary"
+                      disabled={!item.size || !item.assigneeId}
+                      onClick={() => {
+                        onUpdate({ status: 'In Review' });
+                        setToast('Moved to In Review.');
+                      }}
+                    >
+                      MOVE TO IN REVIEW
+                    </Button>
+                  )}
+                  {canShowApproveAction && (
+                    <Button
+                      variant="primary"
+                      disabled={isSelfAssigned || approving}
+                      onClick={openApproveConfirm}
+                    >
+                      {isSelfAssigned
+                        ? 'Self-Approval Prohibited'
+                        : approving
+                          ? 'APPROVING...'
+                          : 'Approve Item'}
+                    </Button>
+                  )}
                 </div>
+              )}
+              {item.status === 'Idea' && (!item.size || !item.assigneeId) && canApproveRole && (
+                <p className="muted" style={{ fontSize: '0.78rem', marginTop: '6px' }}>
+                  Set item size and assignee, then move to In Review before approving.
+                </p>
               )}
             </>
           )}
@@ -1593,6 +2597,66 @@ export function DetailDrawer({
             </div>
           )}
         </div>
+        {confirmApproveOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm item approval"
+            style={{
+              position: 'fixed',
+              inset: 0,
+              background: 'rgba(0, 0, 0, 0.72)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 'var(--space-4)',
+              zIndex: 60,
+            }}
+          >
+            <div
+              style={{
+                background: 'var(--surface)',
+                border: '1px solid var(--line)',
+                borderRadius: '6px',
+                padding: 'var(--space-4)',
+                maxWidth: '26rem',
+                width: '100%',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 'var(--space-3)',
+              }}
+            >
+              <h3 style={{ margin: 0 }}>Confirm Approval</h3>
+              <p style={{ margin: 0, fontSize: '0.88rem', lineHeight: 1.5 }}>
+                Approve <strong>{item.title}</strong> (current status: <strong>{item.status}</strong>)?
+              </p>
+              {approvalError && (
+                <p className="comment-error-text" role="alert">
+                  {approvalError}
+                </p>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--space-2)' }}>
+                <Button
+                  variant="secondary"
+                  disabled={approving}
+                  onClick={() => {
+                    setConfirmApproveOpen(false);
+                    setApprovalError(null);
+                  }}
+                >
+                  CANCEL
+                </Button>
+                <Button
+                  variant="primary"
+                  disabled={approving}
+                  onClick={() => void handleConfirmApprove()}
+                >
+                  {approving ? 'APPROVING...' : 'CONFIRM APPROVAL'}
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
       </aside>
     </div>
   );
@@ -1602,10 +2666,12 @@ function DetailReferences({
   item,
   onUpdate,
   canWrite = false,
+  referenceLibrary = [],
 }: {
   item: Item;
   onUpdate: (patch: Partial<Item>) => void;
   canWrite?: boolean;
+  referenceLibrary?: ReferenceItem[];
 }) {
   const [collapsedIndices, setCollapsedIndices] = useState<Record<number, boolean>>({});
 
@@ -1623,6 +2689,33 @@ function DetailReferences({
     });
   };
 
+  const addFromLibrary = (selectedKey: string) => {
+    if (!canWrite || !selectedKey) return;
+    const match = referenceLibrary.find(
+      (r) => (r.id || r.url) === selectedKey
+    );
+    if (!match) return;
+    const alreadyLinked = item.references.some(
+      (r) =>
+        (match.id && r.libraryRefId === match.id) ||
+        (match.url && r.url.trim() === match.url.trim())
+    );
+    if (alreadyLinked) return;
+    onUpdate({
+      references: [
+        ...item.references,
+        {
+          libraryRefId: match.id ?? null,
+          label: match.label,
+          url: match.url,
+          instruction: match.instruction || '',
+          type: match.type || 'Inspiration',
+          pillar: match.pillar,
+        },
+      ],
+    });
+  };
+
   const remove = (index: number) => {
     if (!canWrite) return;
     const next = item.references.filter((_, idx) => idx !== index);
@@ -1636,7 +2729,25 @@ function DetailReferences({
           <span className="eyebrow">SOURCE MATERIAL</span>
           <h3>REFERENCES & EMBEDDED PREVIEWS</h3>
         </div>
-        {canWrite && <Button onClick={add}>+ ADD LINK</Button>}
+        {canWrite && (
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+            {referenceLibrary.length > 0 && (
+              <Select
+                aria-label="Select from Reference Library"
+                value=""
+                onChange={(e) => addFromLibrary(e.target.value)}
+              >
+                <option value="">+ From Reference Library...</option>
+                {referenceLibrary.map((lib, idx) => (
+                  <option key={lib.id || lib.url || idx} value={lib.id || lib.url}>
+                    {lib.label} ({lib.type})
+                  </option>
+                ))}
+              </Select>
+            )}
+            <Button onClick={add}>+ ADD LINK</Button>
+          </div>
+        )}
       </div>
 
       {item.references.length ? (

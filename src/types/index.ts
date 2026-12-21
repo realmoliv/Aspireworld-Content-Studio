@@ -7,7 +7,9 @@ export type Status =
   | 'In Review'
   | 'Approved'
   | 'Scheduled'
-  | 'Posted';
+  | 'Posted'
+  | 'Publishing Failed'
+  | 'Cancelled';
 
 export type Pillar = 'Proof' | 'Behind the Scenes' | 'Value' | 'People' | 'Offer' | 'Festive';
 
@@ -17,7 +19,83 @@ export type ContentType =
   | 'Carousel'
   | 'Story'
   | 'Story series'
-  | 'Festival Creative';
+  | 'Festival Creative'
+  | 'Feed Video'
+  | 'UGC Video'
+  | (string & {});
+
+export type SchedulingMethod = 'meta_business_suite' | 'external_scheduler' | 'manual' | 'studio_api';
+export type ItemTaskStatus = 'pending' | 'in_progress' | 'done' | 'skipped';
+
+export type ItemTask = {
+  id: string;
+  itemId: string;
+  roleLabel: string;
+  assigneeId?: string | null;
+  status: ItemTaskStatus;
+  isRequired: boolean;
+  sortOrder?: number;
+  updatedBy?: string | null;
+  updatedAt?: string;
+};
+
+export type ScheduleHistoryEntry = {
+  id: string;
+  itemId: string;
+  scheduledAt: string;
+  scheduledTimezone: string;
+  schedulingMethod: SchedulingMethod;
+  publisherId?: string | null;
+  reason?: string | null;
+  actorId?: string | null;
+  createdAt: string;
+};
+
+export type UrlHistoryEntry = {
+  id: string;
+  itemId: string;
+  publishedUrl: string;
+  reason?: string | null;
+  actorId?: string | null;
+  createdAt: string;
+};
+
+export type CaseStudyStatus = 'draft' | 'published';
+
+export type CaseStudy = {
+  id: string;
+  sourceItemId: string;
+  challenge: string;
+  execution: string;
+  outcomeSummary: string;
+  status: CaseStudyStatus;
+  createdBy?: string | null;
+  updatedBy?: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type MetricSnapshotSource = 'manual' | 'meta_graph_api';
+export type MetricsSyncStatus = 'idle' | 'syncing' | 'synced' | 'error' | 'not_configured';
+
+export type ItemMetricSnapshot = {
+  id: string;
+  itemId: string;
+  source: MetricSnapshotSource;
+  capturedAt: string;
+  capturedBy?: string | null;
+  notes?: string | null;
+  views: number | null;
+  reach: number | null;
+  likes: number | null;
+  commentsCount: number | null;
+  shares: number | null;
+  saves: number | null;
+  profileVisits: number | null;
+  follows: number | null;
+  linkClicks: number | null;
+  avgWatchTimeSec: number | null;
+};
 
 export type Copywriting = {
   onScreen: string;
@@ -29,6 +107,7 @@ export type Copywriting = {
 
 export type ReferenceItem = {
   id?: string;
+  libraryRefId?: string | null;
   url: string;
   label: string;
   instruction: string;
@@ -47,6 +126,9 @@ export type AssetItem = {
   id?: string;
   name: string;
   version: string;
+  asset_type?: 'upload' | 'external_link';
+  external_url?: string | null;
+  provider?: string | null;
   storage_path?: string | null;
   file_size?: number | null;
   mime_type?: string | null;
@@ -126,6 +208,23 @@ export type Item = {
   revisionCount?: number;
   needsDelayExplanation?: boolean;
   latestDelayReason?: string | null;
+  scheduledAt?: string | null;
+  scheduledTimezone?: string;
+  schedulingMethod?: SchedulingMethod | null;
+  publisherId?: string | null;
+  publishingFailureReason?: string | null;
+  tasks?: ItemTask[];
+  scheduleHistory?: ScheduleHistoryEntry[];
+  actualPublishedAt?: string | null;
+  confirmedBy?: string | null;
+  publishedUrl?: string | null;
+  urlHistory?: UrlHistoryEntry[];
+  caseStudy?: CaseStudy | null;
+  metricSnapshots?: ItemMetricSnapshot[];
+  igMediaId?: string | null;
+  metricsSyncStatus?: MetricsSyncStatus | null;
+  metricsLastSyncedAt?: string | null;
+  metricsSyncError?: string | null;
 };
 
 export type LeadStatus =

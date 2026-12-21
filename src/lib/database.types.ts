@@ -71,6 +71,18 @@ export interface Database {
           created_by: string;
           created_at: string;
           updated_at: string;
+          scheduled_at: string | null;
+          scheduled_timezone: string;
+          scheduling_method: 'meta_business_suite' | 'external_scheduler' | 'manual' | 'studio_api' | null;
+          publisher_id: string | null;
+          publishing_failure_reason: string | null;
+          actual_published_at: string | null;
+          confirmed_by: string | null;
+          published_url: string | null;
+          ig_media_id: string | null;
+          metrics_sync_status: 'idle' | 'syncing' | 'synced' | 'error' | 'not_configured' | null;
+          metrics_last_synced_at: string | null;
+          metrics_sync_error: string | null;
         };
         Insert: {
           id?: string;
@@ -96,6 +108,18 @@ export interface Database {
           created_by: string;
           created_at?: string;
           updated_at?: string;
+          scheduled_at?: string | null;
+          scheduled_timezone?: string;
+          scheduling_method?: 'meta_business_suite' | 'external_scheduler' | 'manual' | 'studio_api' | null;
+          publisher_id?: string | null;
+          publishing_failure_reason?: string | null;
+          actual_published_at?: string | null;
+          confirmed_by?: string | null;
+          published_url?: string | null;
+          ig_media_id?: string | null;
+          metrics_sync_status?: 'idle' | 'syncing' | 'synced' | 'error' | 'not_configured' | null;
+          metrics_last_synced_at?: string | null;
+          metrics_sync_error?: string | null;
         };
         Update: {
           id?: string;
@@ -121,6 +145,18 @@ export interface Database {
           created_by?: string;
           created_at?: string;
           updated_at?: string;
+          scheduled_at?: string | null;
+          scheduled_timezone?: string;
+          scheduling_method?: 'meta_business_suite' | 'external_scheduler' | 'manual' | 'studio_api' | null;
+          publisher_id?: string | null;
+          publishing_failure_reason?: string | null;
+          actual_published_at?: string | null;
+          confirmed_by?: string | null;
+          published_url?: string | null;
+          ig_media_id?: string | null;
+          metrics_sync_status?: 'idle' | 'syncing' | 'synced' | 'error' | 'not_configured' | null;
+          metrics_last_synced_at?: string | null;
+          metrics_sync_error?: string | null;
         };
         Relationships: [
           {
@@ -137,6 +173,234 @@ export interface Database {
           },
         ];
       };
+      content_types: {
+        Row: {
+          slug: string;
+          label: string;
+          default_checklist: unknown;
+          requires_published_url: boolean;
+          is_active: boolean;
+          sort_order: number;
+          created_at: string;
+        };
+        Insert: {
+          slug: string;
+          label: string;
+          default_checklist?: unknown;
+          requires_published_url?: boolean;
+          is_active?: boolean;
+          sort_order?: number;
+          created_at?: string;
+        };
+        Update: {
+          slug?: string;
+          label?: string;
+          default_checklist?: unknown;
+          requires_published_url?: boolean;
+          is_active?: boolean;
+          sort_order?: number;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      item_schedule_history: {
+        Row: {
+          id: string;
+          item_id: string;
+          scheduled_at: string;
+          scheduled_timezone: string;
+          scheduling_method: 'meta_business_suite' | 'external_scheduler' | 'manual' | 'studio_api';
+          publisher_id: string | null;
+          reason: string | null;
+          actor_id: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          item_id: string;
+          scheduled_at: string;
+          scheduled_timezone: string;
+          scheduling_method: 'meta_business_suite' | 'external_scheduler' | 'manual' | 'studio_api';
+          publisher_id?: string | null;
+          reason?: string | null;
+          actor_id?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          item_id?: string;
+          scheduled_at?: string;
+          scheduled_timezone?: string;
+          scheduling_method?: 'meta_business_suite' | 'external_scheduler' | 'manual' | 'studio_api';
+          publisher_id?: string | null;
+          reason?: string | null;
+          actor_id?: string | null;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      item_tasks: {
+        Row: {
+          id: string;
+          item_id: string;
+          role_label: string;
+          assignee_id: string | null;
+          status: 'pending' | 'in_progress' | 'done' | 'skipped';
+          is_required: boolean;
+          sort_order: number;
+          updated_by: string | null;
+          updated_at: string;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          item_id: string;
+          role_label: string;
+          assignee_id?: string | null;
+          status?: 'pending' | 'in_progress' | 'done' | 'skipped';
+          is_required?: boolean;
+          sort_order?: number;
+          updated_by?: string | null;
+          updated_at?: string;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          item_id?: string;
+          role_label?: string;
+          assignee_id?: string | null;
+          status?: 'pending' | 'in_progress' | 'done' | 'skipped';
+          is_required?: boolean;
+          sort_order?: number;
+          updated_by?: string | null;
+          updated_at?: string;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      item_url_history: {
+        Row: {
+          id: string;
+          item_id: string;
+          published_url: string;
+          reason: string | null;
+          actor_id: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          item_id: string;
+          published_url: string;
+          reason?: string | null;
+          actor_id?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          item_id?: string;
+          published_url?: string;
+          reason?: string | null;
+          actor_id?: string | null;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      case_studies: {
+        Row: {
+          id: string;
+          source_item_id: string;
+          challenge: string;
+          execution: string;
+          outcome_summary: string;
+          status: 'draft' | 'published';
+          created_by: string | null;
+          updated_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          source_item_id: string;
+          challenge?: string;
+          execution?: string;
+          outcome_summary?: string;
+          status?: 'draft' | 'published';
+          created_by?: string | null;
+          updated_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          source_item_id?: string;
+          challenge?: string;
+          execution?: string;
+          outcome_summary?: string;
+          status?: 'draft' | 'published';
+          created_by?: string | null;
+          updated_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      item_metric_snapshots: {
+        Row: {
+          id: string;
+          item_id: string;
+          source: 'manual' | 'meta_graph_api';
+          captured_at: string;
+          captured_by: string | null;
+          notes: string | null;
+          views: number | null;
+          reach: number | null;
+          likes: number | null;
+          comments_count: number | null;
+          shares: number | null;
+          saves: number | null;
+          profile_visits: number | null;
+          follows: number | null;
+          link_clicks: number | null;
+          avg_watch_time_sec: number | null;
+        };
+        Insert: {
+          id?: string;
+          item_id: string;
+          source?: 'manual' | 'meta_graph_api';
+          captured_at?: string;
+          captured_by?: string | null;
+          notes?: string | null;
+          views?: number | null;
+          reach?: number | null;
+          likes?: number | null;
+          comments_count?: number | null;
+          shares?: number | null;
+          saves?: number | null;
+          profile_visits?: number | null;
+          follows?: number | null;
+          link_clicks?: number | null;
+          avg_watch_time_sec?: number | null;
+        };
+        Update: {
+          id?: string;
+          item_id?: string;
+          source?: 'manual' | 'meta_graph_api';
+          captured_at?: string;
+          captured_by?: string | null;
+          notes?: string | null;
+          views?: number | null;
+          reach?: number | null;
+          likes?: number | null;
+          comments_count?: number | null;
+          shares?: number | null;
+          saves?: number | null;
+          profile_visits?: number | null;
+          follows?: number | null;
+          link_clicks?: number | null;
+          avg_watch_time_sec?: number | null;
+        };
+        Relationships: [];
+      };
       item_references: {
         Row: {
           id: string;
@@ -146,6 +410,7 @@ export interface Database {
           instruction: string;
           ref_type: string;
           sort_order: number;
+          library_ref_id: string | null;
         };
         Insert: {
           id?: string;
@@ -155,6 +420,7 @@ export interface Database {
           instruction: string;
           ref_type: string;
           sort_order: number;
+          library_ref_id?: string | null;
         };
         Update: {
           id?: string;
@@ -164,6 +430,7 @@ export interface Database {
           instruction?: string;
           ref_type?: string;
           sort_order?: number;
+          library_ref_id?: string | null;
         };
         Relationships: [
           {
@@ -173,6 +440,39 @@ export interface Database {
             referencedColumns: ['id'];
           },
         ];
+      };
+      reference_library: {
+        Row: {
+          id: string;
+          label: string;
+          url: string;
+          ref_type: string;
+          instruction: string;
+          pillar: string | null;
+          created_by: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          label: string;
+          url: string;
+          ref_type?: string;
+          instruction?: string;
+          pillar?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          label?: string;
+          url?: string;
+          ref_type?: string;
+          instruction?: string;
+          pillar?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+        };
+        Relationships: [];
       };
       item_shots: {
         Row: {
@@ -219,6 +519,9 @@ export interface Database {
           file_size: number | null;
           uploaded_by: string | null;
           uploaded_at: string;
+          asset_type: 'upload' | 'external_link';
+          external_url: string | null;
+          provider: string | null;
         };
         Insert: {
           id?: string;
@@ -230,6 +533,9 @@ export interface Database {
           file_size?: number | null;
           uploaded_by?: string | null;
           uploaded_at?: string;
+          asset_type?: 'upload' | 'external_link';
+          external_url?: string | null;
+          provider?: string | null;
         };
         Update: {
           id?: string;
@@ -241,6 +547,9 @@ export interface Database {
           file_size?: number | null;
           uploaded_by?: string | null;
           uploaded_at?: string;
+          asset_type?: 'upload' | 'external_link';
+          external_url?: string | null;
+          provider?: string | null;
         };
         Relationships: [
           {

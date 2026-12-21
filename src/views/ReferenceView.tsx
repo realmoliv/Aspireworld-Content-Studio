@@ -9,12 +9,21 @@ interface ReferenceViewProps {
   setSearch: (s: string) => void;
   onUse: (ref: ReferenceItem) => void;
   canWrite?: boolean;
+  externalLibraryRefs?: ReferenceItem[];
+  onSaveToLibrary?: (ref: ReferenceItem) => Promise<ReferenceItem>;
 }
 
 const STORAGE_KEY = 'aspire_saved_references_custom';
 
-export function ReferenceView({ search, setSearch, onUse, canWrite = false }: ReferenceViewProps) {
-  const [libraryRefs, setLibraryRefs] = useState<ReferenceItem[]>(() => {
+export function ReferenceView({
+  search,
+  setSearch,
+  onUse,
+  canWrite = false,
+  externalLibraryRefs,
+  onSaveToLibrary,
+}: ReferenceViewProps) {
+  const [localLibraryRefs, setLocalLibraryRefs] = useState<ReferenceItem[]>(() => {
     try {
       const stored = localStorage.getItem(STORAGE_KEY);
       if (stored) {
@@ -46,15 +55,18 @@ export function ReferenceView({ search, setSearch, onUse, canWrite = false }: Re
   const [newInstruction, setNewInstruction] = useState('');
   const [activePreviewRef, setActivePreviewRef] = useState<ReferenceItem | null>(null);
 
+  const libraryRefs = externalLibraryRefs ?? localLibraryRefs;
+
   useEffect(() => {
+    if (externalLibraryRefs) return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(libraryRefs));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(localLibraryRefs));
     } catch (e) {
       console.warn('Failed to save references to localStorage', e);
     }
-  }, [libraryRefs]);
+  }, [localLibraryRefs, externalLibraryRefs]);
 
-  const handleSaveReference = (e: React.FormEvent) => {
+  const handleSaveReference = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canWrite || !newLabel.trim() || !newUrl.trim()) return;
 
@@ -66,7 +78,11 @@ export function ReferenceView({ search, setSearch, onUse, canWrite = false }: Re
       instruction: newInstruction.trim(),
     };
 
-    setLibraryRefs((prev) => [newRef, ...prev]);
+    if (onSaveToLibrary) {
+      await onSaveToLibrary(newRef);
+    } else {
+      setLocalLibraryRefs((prev) => [newRef, ...prev]);
+    }
     setNewLabel('');
     setNewUrl('');
     setNewInstruction('');
@@ -138,7 +154,7 @@ export function ReferenceView({ search, setSearch, onUse, canWrite = false }: Re
                     type="button"
                     className="ref-card-delete-btn"
                     onClick={() => {
-                      setLibraryRefs((prev) => prev.filter((item) => item.url !== r.url));
+                      setLocalLibraryRefs((prev) => prev.filter((item) => item.url !== r.url));
                     }}
                     title="Remove from library"
                   >

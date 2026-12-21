@@ -1,9 +1,11 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
-import { uploadAssetFile, deleteAssetFile, getSignedAssetUrl, formatFileSize } from '@/lib/storage';
-import { getChecklistForType, defaultTeamMembers, getTeamMemberAvatar } from '@/constants';
+import { uploadAssetFile, addExternalAssetLink, deleteAssetFile, getSignedAssetUrl, formatFileSize } from '@/lib/storage';
+import { getChecklistForType, defaultTeamMembers, getTeamMemberAvatar, savedReferences } from '@/constants';
 import type { Database } from '@/lib/database.types';
-import type { TeamMember, Lead, LeadActivity, CommentItem } from '@/types';
+import type { TeamMember, Lead, LeadActivity, CommentItem, ReferenceItem, ItemTask, ItemTaskStatus, ScheduleHistoryEntry, SchedulingMethod, UrlHistoryEntry, CaseStudy, CaseStudyStatus, ItemMetricSnapshot, MetricsSyncStatus } from '@/types';
+import { doesContentTypeRequirePublishedUrl, utcIsoToLocalDateTimeInZone, validatePublishedUrl, type MetricSnapshotInput } from '@/lib/publishing';
+import { extractInstagramShortcode } from '@/lib/instagramSync';
 import { getLocalTodayDate, validateNewLeadForm, type NewLeadInput } from '@/lib/leadValidation';
 import {
   createLatestRequestGuard,
@@ -33,7 +35,9 @@ export type Status =
   | 'In Review'
   | 'Approved'
   | 'Scheduled'
-  | 'Posted';
+  | 'Posted'
+  | 'Publishing Failed'
+  | 'Cancelled';
 export type Pillar = 'Proof' | 'Behind the Scenes' | 'Value' | 'People' | 'Offer' | 'Festive';
 export type ContentType =
   | 'Reel'
@@ -41,7 +45,10 @@ export type ContentType =
   | 'Carousel'
   | 'Story'
   | 'Story series'
-  | 'Festival Creative';
+  | 'Festival Creative'
+  | 'Feed Video'
+  | 'UGC Video'
+  | (string & {});
 
 export type Item = {
   id: string;
@@ -82,6 +89,7 @@ export type Item = {
   };
   references: {
     id?: string;
+    libraryRefId?: string | null;
     url: string;
     label: string;
     instruction: string;
@@ -101,6 +109,9 @@ export type Item = {
     storage_path?: string | null;
     file_size?: number | null;
     mime_type?: string | null;
+    asset_type?: 'upload' | 'external_link';
+    external_url?: string | null;
+    provider?: string | null;
     uploaded_at?: string;
   }[];
   checklist: {
@@ -110,6 +121,23 @@ export type Item = {
   }[];
   comments: CommentItem[];
   verifyDate?: boolean;
+  scheduledAt?: string | null;
+  scheduledTimezone?: string;
+  schedulingMethod?: SchedulingMethod | null;
+  publisherId?: string | null;
+  publishingFailureReason?: string | null;
+  tasks?: ItemTask[];
+  scheduleHistory?: ScheduleHistoryEntry[];
+  actualPublishedAt?: string | null;
+  confirmedBy?: string | null;
+  publishedUrl?: string | null;
+  urlHistory?: UrlHistoryEntry[];
+  caseStudy?: CaseStudy | null;
+  metricSnapshots?: ItemMetricSnapshot[];
+  igMediaId?: string | null;
+  metricsSyncStatus?: MetricsSyncStatus | null;
+  metricsLastSyncedAt?: string | null;
+  metricsSyncError?: string | null;
 };
 
 export const specMap: Record<string, string[]> = {
@@ -137,6 +165,8 @@ export const specMap: Record<string, string[]> = {
     'WhatsApp-share version',
     'Keep key content centered',
   ],
+  'Feed Video': ['1080 × 1350', '4:5', 'Burned-in captions', 'Hook in first 3 seconds'],
+  'UGC Video': ['1080 × 1920', '9:16', 'Natural creator framing', 'Burned-in captions'],
 };
 
 export const defaultChecklist = [
@@ -213,6 +243,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>(defaultTeamMembers);
   const [mentionCandidates, setMentionCandidates] = useState<MentionCandidate[]>([]);
   const [mentionCandidatesError, setMentionCandidatesError] = useState<string | null>(null);
+  const [referenceLibrary, setReferenceLibrary] = useState<ReferenceItem[]>(savedReferences);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [dbTablesMissing, setDbTablesMissing] = useState(false);
@@ -260,6 +291,81 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     }
   }, [enabled]);
 
+  const fetchReferenceLibrary = useCallback(async () => {
+    if (!isSupabaseConfigured || !enabled) {
+      setReferenceLibrary(savedReferences);
+      return;
+    }
+    try {
+      const { data, error: refErr } = await (supabase.from('reference_library') as any)
+        .select('id, label, url, ref_type, pillar, instruction')
+        .order('created_at', { ascending: false });
+      if (refErr || !Array.isArray(data)) {
+        return;
+      }
+      setReferenceLibrary(
+        data.map((r: any) => ({
+          id: r.id,
+          libraryRefId: r.id,
+          label: r.label,
+          url: r.url,
+          type: r.ref_type || 'Inspiration',
+          pillar: r.pillar || undefined,
+          instruction: r.instruction || '',
+        }))
+      );
+    } catch {
+      // Preserve fallback references if reference_library is not yet migrated
+    }
+  }, [enabled]);
+
+  const addLibraryReference = async (ref: ReferenceItem): Promise<ReferenceItem> => {
+    if (!enabled || !canWrite) {
+      throw new Error('Unauthorized: write permission required.');
+    }
+    const cleanUrl = (ref.url || '').trim();
+    const existing = referenceLibrary.find((r) => r.url.trim() === cleanUrl);
+    if (existing) return existing;
+
+    if (!isSupabaseConfigured || !userId) {
+      const localRef: ReferenceItem = {
+        ...ref,
+        id: ref.id || `lib-${Date.now()}`,
+        libraryRefId: ref.id || `lib-${Date.now()}`,
+      };
+      setReferenceLibrary((prev) => [localRef, ...prev]);
+      return localRef;
+    }
+
+    const { data, error: insertErr } = await (supabase.from('reference_library') as any)
+      .insert({
+        label: ref.label.trim(),
+        url: cleanUrl,
+        ref_type: ref.type || 'Inspiration',
+        pillar: ref.pillar || null,
+        instruction: (ref.instruction || '').trim(),
+        created_by: userId,
+      })
+      .select('id, label, url, ref_type, pillar, instruction')
+      .single();
+
+    if (insertErr || !data) {
+      throw new Error(insertErr?.message || 'Unable to save reference to library.');
+    }
+
+    const created: ReferenceItem = {
+      id: data.id,
+      libraryRefId: data.id,
+      label: data.label,
+      url: data.url,
+      type: data.ref_type || 'Inspiration',
+      pillar: data.pillar || undefined,
+      instruction: data.instruction || '',
+    };
+    setReferenceLibrary((prev) => [created, ...prev]);
+    return created;
+  };
+
   const refreshMentionCandidates = useCallback(async (): Promise<MentionCandidate[]> => {
     if (!isSupabaseConfigured || !enabled) {
       setMentionCandidates([]);
@@ -277,7 +383,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     return res.data;
   }, [enabled]);
 
-  const ITEMS_SELECT = `
+  const BASE_ITEMS_SELECT = `
     *,
     assignee:profiles!items_assignee_id_fkey(full_name),
     item_references(*),
@@ -299,6 +405,48 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
       comment_mentions(mentioned_id)
     )
   `;
+  const ITEMS_SELECT = `
+    *,
+    assignee:profiles!items_assignee_id_fkey(full_name),
+    item_references(*),
+    item_shots(*),
+    item_assets(*),
+    item_checklist(*),
+    item_tasks(*),
+    item_schedule_history(*),
+    item_url_history(*),
+    case_studies(*),
+    item_metric_snapshots(*),
+    item_comments(
+      id,
+      item_id,
+      lead_id,
+      author_id,
+      author_name,
+      body,
+      created_at,
+      updated_at,
+      deleted_at,
+      deleted_by,
+      author:profiles!item_comments_author_id_fkey(full_name),
+      comment_mentions(mentioned_id)
+    )
+  `;
+  const isMissingOptionalRelationError = (err: any): boolean => {
+    if (!err) return false;
+    const code = String(err.code || '');
+    const msg = String(err.message || '').toLowerCase();
+    return (
+      code === 'PGRST200' ||
+      code === '42P01' ||
+      msg.includes('relationship') ||
+      msg.includes('item_tasks') ||
+      msg.includes('item_schedule_history') ||
+      msg.includes('item_url_history') ||
+      msg.includes('case_studies') ||
+      msg.includes('item_metric_snapshots')
+    );
+  };
   const ACCOUNTABILITY_SUMMARY_SELECT =
     'item_id, is_overdue, is_excused, delay_event_count, revision_count, needs_delay_explanation, latest_delay_reason';
 
@@ -344,6 +492,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         .sort((a: any, b: any) => a.sort_order - b.sort_order)
         .map((r: any) => ({
           id: r.id,
+          libraryRefId: r.library_ref_id ?? null,
           url: r.url || '',
           label: r.label,
           instruction: r.instruction || '',
@@ -362,6 +511,9 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         id: a.id,
         name: a.file_name,
         version: a.version_label,
+        asset_type: a.asset_type || 'upload',
+        external_url: a.external_url ?? null,
+        provider: a.provider ?? null,
         storage_path: a.storage_path,
         file_size: a.file_size,
         mime_type: a.mime_type,
@@ -378,6 +530,90 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         .sort((a: any, b: any) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
         .map((c: any) => mapCommentRowToCommentItem(c)),
       verifyDate: row.verify_date,
+      scheduledAt: row.scheduled_at ?? null,
+      scheduledTimezone: row.scheduled_timezone || 'Asia/Kolkata',
+      schedulingMethod: (row.scheduling_method as SchedulingMethod | null) ?? null,
+      publisherId: row.publisher_id ?? null,
+      publishingFailureReason: row.publishing_failure_reason ?? null,
+      tasks: (row.item_tasks || [])
+        .sort((a: any, b: any) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
+        .map((t: any) => ({
+          id: t.id,
+          itemId: t.item_id,
+          roleLabel: t.role_label,
+          assigneeId: t.assignee_id ?? null,
+          status: (t.status || 'pending') as ItemTaskStatus,
+          isRequired: Boolean(t.is_required),
+          sortOrder: Number(t.sort_order ?? 0),
+          updatedBy: t.updated_by ?? null,
+          updatedAt: t.updated_at,
+        })),
+      scheduleHistory: (row.item_schedule_history || [])
+        .sort((a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+        .map((h: any) => ({
+          id: h.id,
+          itemId: h.item_id,
+          scheduledAt: h.scheduled_at,
+          scheduledTimezone: h.scheduled_timezone,
+          schedulingMethod: h.scheduling_method as SchedulingMethod,
+          publisherId: h.publisher_id ?? null,
+          reason: h.reason ?? null,
+          actorId: h.actor_id ?? null,
+          createdAt: h.created_at,
+        })),
+      actualPublishedAt: row.actual_published_at ?? null,
+      confirmedBy: row.confirmed_by ?? null,
+      publishedUrl: row.published_url ?? null,
+      urlHistory: (row.item_url_history || [])
+        .sort((a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+        .map((u: any) => ({
+          id: u.id,
+          itemId: u.item_id,
+          publishedUrl: u.published_url,
+          reason: u.reason ?? null,
+          actorId: u.actor_id ?? null,
+          createdAt: u.created_at,
+        })),
+      caseStudy: (() => {
+        const cs = Array.isArray(row.case_studies) ? row.case_studies[0] : row.case_studies;
+        if (!cs) return null;
+        return {
+          id: cs.id,
+          sourceItemId: cs.source_item_id,
+          challenge: cs.challenge || '',
+          execution: cs.execution || '',
+          outcomeSummary: cs.outcome_summary || '',
+          status: (cs.status || 'draft') as CaseStudyStatus,
+          createdBy: cs.created_by ?? null,
+          updatedBy: cs.updated_by ?? null,
+          createdAt: cs.created_at,
+          updatedAt: cs.updated_at,
+        };
+      })(),
+      metricSnapshots: (row.item_metric_snapshots || [])
+        .sort((a: any, b: any) => new Date(b.captured_at).getTime() - new Date(a.captured_at).getTime())
+        .map((m: any) => ({
+          id: m.id,
+          itemId: m.item_id,
+          source: (m.source || 'manual') as 'manual' | 'meta_graph_api',
+          capturedAt: m.captured_at,
+          capturedBy: m.captured_by ?? null,
+          notes: m.notes ?? null,
+          views: m.views ?? null,
+          reach: m.reach ?? null,
+          likes: m.likes ?? null,
+          commentsCount: m.comments_count ?? null,
+          shares: m.shares ?? null,
+          saves: m.saves ?? null,
+          profileVisits: m.profile_visits ?? null,
+          follows: m.follows ?? null,
+          linkClicks: m.link_clicks ?? null,
+          avgWatchTimeSec: m.avg_watch_time_sec !== null && m.avg_watch_time_sec !== undefined ? Number(m.avg_watch_time_sec) : null,
+        })),
+      igMediaId: row.ig_media_id ?? null,
+      metricsSyncStatus: (row.metrics_sync_status as MetricsSyncStatus | null) ?? null,
+      metricsLastSyncedAt: row.metrics_last_synced_at ?? null,
+      metricsSyncError: row.metrics_sync_error ?? null,
     };
   }, []);
 
@@ -399,7 +635,16 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
           .select(ACCOUNTABILITY_SUMMARY_SELECT),
       ]);
 
-      const { data: rawItems, error: itemsErr } = itemsRes;
+      let rawItems: any[] | null = itemsRes.data as any[] | null;
+      let itemsErr: any = itemsRes.error;
+      if (itemsErr && isMissingOptionalRelationError(itemsErr)) {
+        const fallbackRes = await supabase
+          .from('items')
+          .select(BASE_ITEMS_SELECT)
+          .order('post_date', { ascending: true });
+        rawItems = fallbackRes.data as any[] | null;
+        itemsErr = fallbackRes.error;
+      }
       if (itemsErr) {
         if (itemsErr.code === 'PGRST205' || itemsErr.message?.includes('schema cache')) {
           setDbTablesMissing(true);
@@ -460,12 +705,19 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
 
         if (!isCurrent()) return;
 
-        if (itemRes.error) {
+        let resolvedItemRes: any = itemRes;
+        if (resolvedItemRes.error && isMissingOptionalRelationError(resolvedItemRes.error)) {
+          resolvedItemRes = await supabase.from('items').select(BASE_ITEMS_SELECT).eq('id', itemId);
+        }
+
+        if (!isCurrent()) return;
+
+        if (resolvedItemRes.error) {
           void fetchItems();
           return;
         }
 
-        const rows = Array.isArray(itemRes.data) ? itemRes.data : [];
+        const rows = Array.isArray(resolvedItemRes.data) ? resolvedItemRes.data : [];
         if (rows.length === 0) {
           // Item deleted or no longer visible under RLS: do not retain stale inaccessible state
           setItems((curr) => removeItemById(curr, itemId));
@@ -579,6 +831,7 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         await Promise.all([
           fetchItems(),
           refreshMentionCandidates(),
+          fetchReferenceLibrary(),
           canAccessLeads ? fetchLeads(members) : Promise.resolve(setLeads([])),
         ]);
       } catch {
@@ -830,25 +1083,25 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         for (let i = 0; i < patch.references.length; i++) {
           const r = patch.references[i];
           if (r.id) {
-            await supabase
-              .from('item_references')
+            await (supabase.from('item_references') as any)
               .update({
                 label: r.label,
                 url: r.url,
                 instruction: r.instruction,
                 ref_type: r.type,
+                library_ref_id: r.libraryRefId ?? null,
                 sort_order: i,
               })
               .eq('id', r.id);
           } else {
-            const { data } = await supabase
-              .from('item_references')
+            const { data } = await (supabase.from('item_references') as any)
               .insert({
                 item_id: id,
                 label: r.label,
                 url: r.url,
                 instruction: r.instruction,
                 ref_type: r.type,
+                library_ref_id: r.libraryRefId ?? null,
                 sort_order: i,
               })
               .select('id')
@@ -1021,6 +1274,28 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         text_on_screen: '',
         sort_order: 0,
       });
+
+      // Persist any references selected during item creation
+      if (next.references.length > 0) {
+        const refsToInsert = next.references.map((r, i) => ({
+          item_id: created.id,
+          label: r.label,
+          url: r.url,
+          instruction: r.instruction || '',
+          ref_type: r.type || 'Inspiration',
+          library_ref_id: r.libraryRefId ?? null,
+          sort_order: i,
+        }));
+        const { data: insertedRefs } = await (supabase.from('item_references') as any)
+          .insert(refsToInsert)
+          .select('id');
+        if (Array.isArray(insertedRefs)) {
+          next.references = next.references.map((r, idx) => ({
+            ...r,
+            id: insertedRefs[idx]?.id ?? r.id,
+          }));
+        }
+      }
 
       next.id = created.id;
       next.dueDate = (created as any).due_date ?? null;
@@ -1491,6 +1766,9 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         id: result.id,
         name: result.name,
         version: result.version,
+        asset_type: 'upload' as const,
+        external_url: null,
+        provider: null,
         storage_path: result.storage_path,
         file_size: result.file_size,
         mime_type: result.mime_type,
@@ -1505,6 +1783,37 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
       console.error('Upload failed:', err);
       throw err;
     }
+  };
+
+  const addExternalAsset = async (
+    itemId: string,
+    input: { url: string; label?: string; version: string }
+  ) => {
+    if (!enabled || !canWrite) {
+      throw new Error('Unauthorized: write permission required.');
+    }
+    const result = await addExternalAssetLink(itemId, {
+      url: input.url,
+      label: input.label,
+      versionLabel: input.version,
+      userId,
+    });
+    const newAsset = {
+      id: result.id,
+      name: result.name,
+      version: result.version,
+      asset_type: 'external_link' as const,
+      external_url: result.external_url ?? input.url,
+      provider: result.provider ?? 'google_drive',
+      storage_path: null,
+      file_size: null,
+      mime_type: null,
+      uploaded_at: result.uploaded_at,
+    };
+    setItems((curr) =>
+      curr.map((i) => (i.id === itemId ? { ...i, assets: [...i.assets, newAsset] } : i))
+    );
+    return newAsset;
   };
 
   const removeAsset = async (itemId: string, assetId: string, storagePath?: string | null) => {
@@ -1570,6 +1879,502 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
         ontimePoints: Number(row?.ontime_points || 0),
       };
     },
+    addItemTask: async (
+      itemId: string,
+      input: { roleLabel: string; assigneeId?: string | null; isRequired?: boolean }
+    ) => {
+      const roleLabel = input.roleLabel.trim();
+      if (!roleLabel) throw new Error('Role / task label is required.');
+      const nextSort = (items.find((i) => i.id === itemId)?.tasks?.length || 0) + 1;
+      if (!isSupabaseConfigured) {
+        const mockTask: ItemTask = {
+          id: `task-${Date.now()}`,
+          itemId,
+          roleLabel,
+          assigneeId: input.assigneeId || null,
+          status: 'pending',
+          isRequired: input.isRequired !== false,
+          sortOrder: nextSort,
+          updatedAt: new Date().toISOString(),
+        };
+        setItems((prev) =>
+          prev.map((it) => (it.id === itemId ? { ...it, tasks: [...(it.tasks || []), mockTask] } : it))
+        );
+        return mockTask;
+      }
+      const { data: userRes } = await supabase.auth.getUser();
+      const { data, error: insErr } = await supabase
+        .from('item_tasks')
+        .insert({
+          item_id: itemId,
+          role_label: roleLabel,
+          assignee_id: input.assigneeId || null,
+          status: 'pending',
+          is_required: input.isRequired !== false,
+          sort_order: nextSort,
+          updated_by: userRes.user?.id ?? null,
+        })
+        .select('*')
+        .single();
+      if (insErr) throw insErr;
+      await fetchItems();
+      return {
+        id: data.id,
+        itemId: data.item_id,
+        roleLabel: data.role_label,
+        assigneeId: data.assignee_id,
+        status: data.status as ItemTaskStatus,
+        isRequired: Boolean(data.is_required),
+        sortOrder: Number(data.sort_order ?? 0),
+        updatedBy: data.updated_by,
+        updatedAt: data.updated_at,
+      } satisfies ItemTask;
+    },
+    updateItemTask: async (
+      itemId: string,
+      taskId: string,
+      patch: { status?: ItemTaskStatus; assigneeId?: string | null; roleLabel?: string; isRequired?: boolean }
+    ) => {
+      if (!isSupabaseConfigured) {
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === itemId
+              ? {
+                  ...it,
+                  tasks: (it.tasks || []).map((t) =>
+                    t.id === taskId ? { ...t, ...patch, updatedAt: new Date().toISOString() } : t
+                  ),
+                }
+              : it
+          )
+        );
+        return;
+      }
+      const { data: userRes } = await supabase.auth.getUser();
+      const dbPatch: Database['public']['Tables']['item_tasks']['Update'] = {
+        updated_by: userRes.user?.id ?? null,
+        updated_at: new Date().toISOString(),
+      };
+      if (patch.status !== undefined) dbPatch.status = patch.status;
+      if (patch.assigneeId !== undefined) dbPatch.assignee_id = patch.assigneeId;
+      if (patch.roleLabel !== undefined) dbPatch.role_label = patch.roleLabel.trim();
+      if (patch.isRequired !== undefined) dbPatch.is_required = patch.isRequired;
+      const { error: updErr } = await supabase.from('item_tasks').update(dbPatch).eq('id', taskId);
+      if (updErr) throw updErr;
+      await fetchItems();
+    },
+    deleteItemTask: async (itemId: string, taskId: string) => {
+      if (!isSupabaseConfigured) {
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === itemId
+              ? { ...it, tasks: (it.tasks || []).filter((t) => t.id !== taskId) }
+              : it
+          )
+        );
+        return;
+      }
+      const { error: delErr } = await supabase.from('item_tasks').delete().eq('id', taskId);
+      if (delErr) throw delErr;
+      await fetchItems();
+    },
+    scheduleItem: async (
+      itemId: string,
+      input: {
+        scheduledAt: string;
+        scheduledTimezone: string;
+        schedulingMethod: SchedulingMethod;
+        publisherId?: string | null;
+        reason?: string;
+      }
+    ) => {
+      const localParts = utcIsoToLocalDateTimeInZone(input.scheduledAt, input.scheduledTimezone);
+      if (!isSupabaseConfigured) {
+        const histEntry: ScheduleHistoryEntry = {
+          id: `sched-${Date.now()}`,
+          itemId,
+          scheduledAt: input.scheduledAt,
+          scheduledTimezone: input.scheduledTimezone,
+          schedulingMethod: input.schedulingMethod,
+          publisherId: input.publisherId || null,
+          reason: input.reason?.trim() || null,
+          actorId: null,
+          createdAt: new Date().toISOString(),
+        };
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === itemId
+              ? {
+                  ...it,
+                  status: 'Scheduled',
+                  date: localParts.date || it.date,
+                  time: localParts.time || it.time,
+                  scheduledAt: input.scheduledAt,
+                  scheduledTimezone: input.scheduledTimezone,
+                  schedulingMethod: input.schedulingMethod,
+                  publisherId: input.publisherId || null,
+                  publishingFailureReason: null,
+                  scheduleHistory: [histEntry, ...(it.scheduleHistory || [])],
+                }
+              : it
+          )
+        );
+        return;
+      }
+      const { data: userRes } = await supabase.auth.getUser();
+      const { error: itemErr } = await supabase
+        .from('items')
+        .update({
+          status: 'Scheduled',
+          post_date: localParts.date || undefined,
+          post_time: localParts.time || undefined,
+          scheduled_at: input.scheduledAt,
+          scheduled_timezone: input.scheduledTimezone,
+          scheduling_method: input.schedulingMethod,
+          publisher_id: input.publisherId || null,
+          publishing_failure_reason: null,
+        })
+        .eq('id', itemId);
+      if (itemErr) throw itemErr;
+
+      const { error: histErr } = await supabase.from('item_schedule_history').insert({
+        item_id: itemId,
+        scheduled_at: input.scheduledAt,
+        scheduled_timezone: input.scheduledTimezone,
+        scheduling_method: input.schedulingMethod,
+        publisher_id: input.publisherId || null,
+        reason: input.reason?.trim() || null,
+        actor_id: userRes.user?.id ?? null,
+      });
+      if (histErr) throw histErr;
+      await fetchItems();
+    },
+    reportPublishingFailure: async (itemId: string, reason: string) => {
+      const cleanReason = reason.trim();
+      if (!cleanReason) throw new Error('Failure reason is required.');
+      if (!isSupabaseConfigured) {
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === itemId
+              ? { ...it, status: 'Publishing Failed', publishingFailureReason: cleanReason }
+              : it
+          )
+        );
+        return;
+      }
+      const { error: updErr } = await supabase
+        .from('items')
+        .update({
+          status: 'Publishing Failed',
+          publishing_failure_reason: cleanReason,
+        })
+        .eq('id', itemId);
+      if (updErr) throw updErr;
+      await fetchItems();
+    },
+    confirmPublication: async (
+      itemId: string,
+      input: { actualPublishedAt: string; publishedUrl?: string; reason?: string }
+    ) => {
+      const target = items.find((i) => i.id === itemId);
+      const urlRequired = doesContentTypeRequirePublishedUrl(target?.type);
+      const urlCheck = validatePublishedUrl(input.publishedUrl || '', { required: urlRequired });
+      if (!urlCheck.ok) {
+        throw new Error(urlCheck.error);
+      }
+      if (!isSupabaseConfigured) {
+        setItems((prev) =>
+          prev.map((it) => {
+            if (it.id !== itemId) return it;
+            const nextHistory = urlCheck.url
+              ? [
+                  {
+                    id: `url-${Date.now()}`,
+                    itemId,
+                    publishedUrl: urlCheck.url,
+                    reason: input.reason?.trim() || 'Initial publication confirmation',
+                    actorId: null,
+                    createdAt: new Date().toISOString(),
+                  },
+                  ...(it.urlHistory || []),
+                ]
+              : it.urlHistory || [];
+            return {
+              ...it,
+              status: 'Posted',
+              actualPublishedAt: input.actualPublishedAt,
+              publishedUrl: urlCheck.url,
+              publishingFailureReason: null,
+              urlHistory: nextHistory,
+            };
+          })
+        );
+        return;
+      }
+      const { data: userRes } = await supabase.auth.getUser();
+      const { error: itemErr } = await supabase
+        .from('items')
+        .update({
+          status: 'Posted',
+          actual_published_at: input.actualPublishedAt,
+          confirmed_by: userRes.user?.id ?? null,
+          published_url: urlCheck.url,
+          publishing_failure_reason: null,
+        })
+        .eq('id', itemId);
+      if (itemErr) throw itemErr;
+
+      if (urlCheck.url) {
+        const { error: urlErr } = await supabase.from('item_url_history').insert({
+          item_id: itemId,
+          published_url: urlCheck.url,
+          reason: input.reason?.trim() || 'Initial publication confirmation',
+          actor_id: userRes.user?.id ?? null,
+        });
+        if (urlErr) throw urlErr;
+
+        if (extractInstagramShortcode(urlCheck.url)) {
+          try {
+            const { data: sessionData } = await supabase.auth.getSession();
+            const token = sessionData.session?.access_token;
+            if (token) {
+              await fetch('/api/instagram/sync', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({ itemId, publishedUrl: urlCheck.url }),
+              });
+            }
+          } catch {
+            // Non-blocking: publication confirmation succeeds even if Meta Graph API sync is not yet configured
+          }
+        }
+      }
+      await fetchItems();
+    },
+    updatePublishedUrl: async (
+      itemId: string,
+      input: { publishedUrl: string; reason: string }
+    ) => {
+      const cleanReason = input.reason.trim();
+      if (cleanReason.length < 3) {
+        throw new Error('Please provide a reason for updating the published URL (min 3 chars).');
+      }
+      const urlCheck = validatePublishedUrl(input.publishedUrl, { required: true });
+      if (!urlCheck.ok || !urlCheck.url) {
+        throw new Error(urlCheck.ok ? 'Published URL is required.' : urlCheck.error);
+      }
+      if (!isSupabaseConfigured) {
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === itemId
+              ? {
+                  ...it,
+                  publishedUrl: urlCheck.url,
+                  urlHistory: [
+                    {
+                      id: `url-${Date.now()}`,
+                      itemId,
+                      publishedUrl: urlCheck.url!,
+                      reason: cleanReason,
+                      actorId: null,
+                      createdAt: new Date().toISOString(),
+                    },
+                    ...(it.urlHistory || []),
+                  ],
+                }
+              : it
+          )
+        );
+        return;
+      }
+      const { data: userRes } = await supabase.auth.getUser();
+      const { error: itemErr } = await supabase
+        .from('items')
+        .update({ published_url: urlCheck.url })
+        .eq('id', itemId);
+      if (itemErr) throw itemErr;
+
+      const { error: urlErr } = await supabase.from('item_url_history').insert({
+        item_id: itemId,
+        published_url: urlCheck.url,
+        reason: cleanReason,
+        actor_id: userRes.user?.id ?? null,
+      });
+      if (urlErr) throw urlErr;
+      if (extractInstagramShortcode(urlCheck.url)) {
+        try {
+          const { data: sessionData } = await supabase.auth.getSession();
+          const token = sessionData.session?.access_token;
+          if (token) {
+            await fetch('/api/instagram/sync', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({ itemId, publishedUrl: urlCheck.url }),
+            });
+          }
+        } catch {
+          // Non-blocking: URL update succeeds even if Meta Graph API sync is not yet configured
+        }
+      }
+      await fetchItems();
+    },
+    syncInstagramMetrics: async (itemId: string, overrideUrl?: string) => {
+      if (!isSupabaseConfigured) {
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === itemId
+              ? {
+                  ...it,
+                  metricsSyncStatus: 'not_configured',
+                  metricsSyncError: 'Connect Supabase & Meta Graph API credentials for automatic sync.',
+                }
+              : it
+          )
+        );
+        return { ok: false, status: 'not_configured', error: 'Demo mode: Meta Graph API not connected.' };
+      }
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (!token) {
+        return { ok: false, status: 'error', error: 'Sign in required to sync Instagram metrics.' };
+      }
+      const response = await fetch('/api/instagram/sync', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ itemId, publishedUrl: overrideUrl }),
+      });
+      const result = await response.json().catch(() => ({ ok: false, status: 'error', error: 'Invalid sync response.' }));
+      await fetchItems();
+      return result as { ok: boolean; status?: string; error?: string };
+    },
+    upsertCaseStudy: async (
+      itemId: string,
+      input: { challenge: string; execution: string; outcomeSummary: string; status: CaseStudyStatus }
+    ) => {
+      if (!isSupabaseConfigured) {
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === itemId
+              ? {
+                  ...it,
+                  caseStudy: {
+                    id: it.caseStudy?.id || `cs-${Date.now()}`,
+                    sourceItemId: itemId,
+                    challenge: input.challenge,
+                    execution: input.execution,
+                    outcomeSummary: input.outcomeSummary,
+                    status: input.status,
+                    createdAt: it.caseStudy?.createdAt || new Date().toISOString(),
+                    updatedAt: new Date().toISOString(),
+                  },
+                }
+              : it
+          )
+        );
+        return;
+      }
+      const { data: userRes } = await supabase.auth.getUser();
+      const { error: csErr } = await supabase
+        .from('case_studies')
+        .upsert(
+          {
+            source_item_id: itemId,
+            challenge: input.challenge,
+            execution: input.execution,
+            outcome_summary: input.outcomeSummary,
+            status: input.status,
+            created_by: userRes.user?.id ?? null,
+            updated_by: userRes.user?.id ?? null,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'source_item_id' }
+        );
+      if (csErr) throw csErr;
+      await fetchItems();
+    },
+    addMetricSnapshot: async (itemId: string, input: MetricSnapshotInput) => {
+      if (!isSupabaseConfigured) {
+        const snap: ItemMetricSnapshot = {
+          id: `snap-${Date.now()}`,
+          itemId,
+          source: 'manual',
+          capturedAt: new Date().toISOString(),
+          capturedBy: null,
+          notes: input.notes ?? null,
+          views: input.views,
+          reach: input.reach,
+          likes: input.likes,
+          commentsCount: input.commentsCount,
+          shares: input.shares,
+          saves: input.saves,
+          profileVisits: input.profileVisits,
+          follows: input.follows,
+          linkClicks: input.linkClicks,
+          avgWatchTimeSec: input.avgWatchTimeSec,
+        };
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === itemId
+              ? { ...it, metricSnapshots: [snap, ...(it.metricSnapshots || [])] }
+              : it
+          )
+        );
+        return snap;
+      }
+      const { data: userRes } = await supabase.auth.getUser();
+      const { data, error: snapErr } = await supabase
+        .from('item_metric_snapshots')
+        .insert({
+          item_id: itemId,
+          source: 'manual',
+          captured_by: userRes.user?.id ?? null,
+          notes: input.notes ?? null,
+          views: input.views,
+          reach: input.reach,
+          likes: input.likes,
+          comments_count: input.commentsCount,
+          shares: input.shares,
+          saves: input.saves,
+          profile_visits: input.profileVisits,
+          follows: input.follows,
+          link_clicks: input.linkClicks,
+          avg_watch_time_sec: input.avgWatchTimeSec,
+        })
+        .select('*')
+        .single();
+      if (snapErr) throw snapErr;
+      await fetchItems();
+      return {
+        id: data.id,
+        itemId: data.item_id,
+        source: data.source as 'manual' | 'meta_graph_api',
+        capturedAt: data.captured_at,
+        capturedBy: data.captured_by ?? null,
+        notes: data.notes ?? null,
+        views: data.views ?? null,
+        reach: data.reach ?? null,
+        likes: data.likes ?? null,
+        commentsCount: data.comments_count ?? null,
+        shares: data.shares ?? null,
+        saves: data.saves ?? null,
+        profileVisits: data.profile_visits ?? null,
+        follows: data.follows ?? null,
+        linkClicks: data.link_clicks ?? null,
+        avgWatchTimeSec:
+          data.avg_watch_time_sec !== null && data.avg_watch_time_sec !== undefined
+            ? Number(data.avg_watch_time_sec)
+            : null,
+      } satisfies ItemMetricSnapshot;
+    },
     updateCopy,
     createItem,
     loadItemComments,
@@ -1581,9 +2386,12 @@ export function useContentStudio(userId?: string, options: UseContentStudioOptio
     addLead,
     deleteLead,
     uploadAsset,
+    addExternalAsset,
     removeAsset,
     deleteItem,
     teamMembers,
+    referenceLibrary,
+    addLibraryReference,
     mentionCandidates,
     mentionCandidatesError,
     refreshMentionCandidates,
