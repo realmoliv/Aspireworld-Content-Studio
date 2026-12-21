@@ -46,6 +46,9 @@ export const EVENT_TYPE_OPTIONS = [
   ['task_overdue', 'Overdue detected'],
   ['comment_added', 'Comment added'],
   ['score_adjusted', 'Score adjusted'],
+  ['item_scheduled', 'Item scheduled'],
+  ['item_published', 'Item published'],
+  ['publishing_failed', 'Publishing failed'],
 ] as const;
 
 export function MyWorkView({

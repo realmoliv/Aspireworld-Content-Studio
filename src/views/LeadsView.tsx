@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import type { Lead, TeamMember, LeadActivity } from '@/types';
+import type { Lead, TeamMember, LeadActivity, InstagramLeadSuggestion } from '@/types';
 import { SectionTitle, Button, Input, Select, Pill, Avatar } from '@/components/ui';
 import {
   leadStatuses,
@@ -18,6 +18,7 @@ import {
   getLocalOffsetDate,
   getLocalTodayDate,
   validateDateChangeForm,
+  validateLeadStatusTransition,
   validateNewLeadForm,
   type NewLeadInput,
   type NewLeadValidationErrors,
@@ -34,6 +35,10 @@ interface LeadsViewProps {
   onAddLead?: (input: NewLeadInput) => Promise<void> | void;
   onUpdateLead?: (leadId: string, patch: Partial<Lead>) => Promise<void> | void;
   onDeleteLead?: (leadId: string) => void;
+  leadSuggestions?: InstagramLeadSuggestion[];
+  onScanLeadComments?: () => Promise<{ ok: boolean; status?: string; inserted?: number; error?: string } | void>;
+  onAddSuggestionToLeads?: (suggestionId: string) => Promise<void>;
+  onDismissLeadSuggestion?: (suggestionId: string) => Promise<void>;
 }
 
 const getDaysDifference = getCalendarDaysDifference;
@@ -52,6 +57,10 @@ export function LeadsView({
   onAddLead,
   onUpdateLead,
   onDeleteLead,
+  leadSuggestions = [],
+  onScanLeadComments,
+  onAddSuggestionToLeads,
+  onDismissLeadSuggestion,
 }: LeadsViewProps) {
   // Modal states
   const [onHoldModalLead, setOnHoldModalLead] = useState<Lead | null>(null);
@@ -101,10 +110,17 @@ export function LeadsView({
   const [isAddingLead, setIsAddingLead] = useState<boolean>(false);
   const isAddingLeadRef = useRef<boolean>(false);
 
-  // Call Booked Modal State
+  // Call Booked / Follow-up Required Modal State
   const [callBookedModalLead, setCallBookedModalLead] = useState<Lead | null>(null);
+  const [callBookedTargetStatus, setCallBookedTargetStatus] = useState<string>('Call booked');
   const [callBookedDate, setCallBookedDate] = useState<string>(getOffsetDate(2));
   const [callBookedError, setCallBookedError] = useState<string>('');
+
+  // Mark Lost Confirmation Modal State
+  const [leadToMarkLost, setLeadToMarkLost] = useState<Lead | null>(null);
+  const [isScanningSuggestions, setIsScanningSuggestions] = useState<boolean>(false);
+  const [suggestionBusyId, setSuggestionBusyId] = useState<string | null>(null);
+  const [suggestionError, setSuggestionError] = useState<string | null>(null);
 
   // Activity Log Modal State
   const [activeActivityLead, setActiveActivityLead] = useState<Lead | null>(null);
@@ -154,6 +170,7 @@ export function LeadsView({
       callBookedModalLead ||
       activeActivityLead ||
       leadToDelete ||
+      leadToMarkLost ||
       showUnsavedDiscardModal
     );
     if (isAnyModalOpen) {
@@ -170,6 +187,7 @@ export function LeadsView({
     callBookedModalLead,
     activeActivityLead,
     leadToDelete,
+    leadToMarkLost,
     showUnsavedDiscardModal,
   ]);
 
@@ -191,6 +209,8 @@ export function LeadsView({
           setActiveActivityLead(null);
         } else if (leadToDelete) {
           setLeadToDelete(null);
+        } else if (leadToMarkLost) {
+          setLeadToMarkLost(null);
         }
       }
     };
@@ -398,13 +418,16 @@ export function LeadsView({
       return;
     }
 
-    if (newStatus === 'Call booked') {
-      if (!lead.followUp || lead.followUp < getTodayDate()) {
-        setCallBookedModalLead(lead);
-        setCallBookedDate(getOffsetDate(2));
-        setCallBookedError('');
-        return;
-      }
+    const transitionCheck = validateLeadStatusTransition({
+      nextStatus: newStatus,
+      followUp: lead.followUp,
+    });
+    if (!transitionCheck.ok || (newStatus === 'Call booked' && (!lead.followUp || lead.followUp < getTodayDate()))) {
+      setCallBookedModalLead(lead);
+      setCallBookedTargetStatus(newStatus);
+      setCallBookedDate(lead.followUp && lead.followUp >= getTodayDate() ? lead.followUp : getOffsetDate(2));
+      setCallBookedError('');
+      return;
     }
 
     const previousStatus = lead.status;
@@ -497,8 +520,20 @@ export function LeadsView({
   const confirmResumeLead = async () => {
     if (!canWrite || !resumeModalLead || isResumeSubmitting) return;
 
-    setIsResumeSubmitting(true);
     const targetStatus = resumeStatus || resumeModalLead.previousStatus || 'Qualified';
+    const resumeTransition = validateLeadStatusTransition({
+      nextStatus: targetStatus,
+      followUp: resumeModalLead.followUp,
+    });
+    if (!resumeTransition.ok) {
+      setResumeModalLead(null);
+      setCallBookedModalLead(resumeModalLead);
+      setCallBookedTargetStatus(targetStatus);
+      setCallBookedDate(getOffsetDate(2));
+      setCallBookedError('');
+      return;
+    }
+    setIsResumeSubmitting(true);
     const previousStatus = resumeModalLead.status || 'On hold';
     const actionText = `${currentUser} changed lead status from ${previousStatus} to ${targetStatus} (Resumed from hold).`;
     const newLog = logActivity(resumeModalLead, actionText, 'status');
@@ -527,36 +562,55 @@ export function LeadsView({
     }
   };
 
-  // Confirm Call Booked Modal
+  // Confirm Call Booked / Qualified Mandatory Follow-up Modal
   const confirmCallBooked = async () => {
     if (!canWrite || !callBookedModalLead) return;
     if (!callBookedDate) {
-      setCallBookedError('Call date is required.');
+      setCallBookedError('Follow-up date is required.');
       return;
     }
     if (callBookedDate < getTodayDate()) {
-      setCallBookedError('Call date cannot be in the past.');
+      setCallBookedError('Follow-up date cannot be in the past.');
       return;
     }
 
+    const targetStatus = callBookedTargetStatus || 'Call booked';
     const formattedDate = formatLeadDate(callBookedDate);
     const previousStatus = callBookedModalLead.status;
-    const actionText = `${currentUser} changed lead status from ${previousStatus} to Call booked.\nCall Date: ${formattedDate}`;
+    const actionText = `${currentUser} changed lead status from ${previousStatus} to ${targetStatus}.\nFollow-up Date: ${formattedDate}`;
     const newLog = logActivity(callBookedModalLead, actionText, 'status');
 
     try {
       await update(callBookedModalLead.id, {
-        status: 'Call booked',
+        status: targetStatus,
         previousStatus,
         followUp: callBookedDate,
         activityLog: newLog,
       });
 
       setCallBookedModalLead(null);
-      if (setToast) setToast(`Call booked and follow-up set for ${formattedDate}.`);
+      if (setToast) setToast(`${targetStatus} and follow-up set for ${formattedDate}.`);
     } catch (err: any) {
-      console.error('Failed to book call:', err);
-      if (setToast) setToast(`Failed to book call: ${err?.message || 'Database error'}`);
+      console.error('Failed to update lead status:', err);
+      if (setToast) setToast(`Failed to update lead: ${err?.message || 'Database error'}`);
+    }
+  };
+
+  const confirmMarkLost = async () => {
+    if (!canWrite || !leadToMarkLost) return;
+    const previousStatus = leadToMarkLost.status;
+    const actionText = `${currentUser} marked lead as Lost (was ${previousStatus}).`;
+    const newLog = logActivity(leadToMarkLost, actionText, 'status');
+    try {
+      await update(leadToMarkLost.id, {
+        status: 'Lost',
+        previousStatus,
+        activityLog: newLog,
+      });
+      if (setToast) setToast(`Lead "${leadToMarkLost.name}" marked as Lost.`);
+      setLeadToMarkLost(null);
+    } catch (err: any) {
+      if (setToast) setToast(`Failed to mark lead lost: ${err?.message || 'Database error'}`);
     }
   };
 
@@ -736,6 +790,126 @@ export function LeadsView({
           </div>
         ))}
       </div>
+
+      {/* PHASE 6: SUGGESTED LEADS (FROM INSTAGRAM) */}
+      {(canWrite || leadSuggestions.length > 0) && (() => {
+        const pendingSuggestions = leadSuggestions.filter((s) => s.status === 'pending');
+        return (
+          <section className="followup-queue-strip" aria-label="Suggested Leads (from Instagram)">
+            <div className="queue-strip-head">
+              <div className="queue-strip-title">
+                <span className="queue-strip-icon">💬</span>
+                <div>
+                  <strong>SUGGESTED LEADS (FROM INSTAGRAM)</strong>
+                  <small>High-intent comments awaiting human confirmation</small>
+                </div>
+              </div>
+              {canWrite && onScanLeadComments && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={isScanningSuggestions}
+                  onClick={async () => {
+                    setIsScanningSuggestions(true);
+                    setSuggestionError(null);
+                    try {
+                      const res = await onScanLeadComments();
+                      if (res && res.ok === false) {
+                        setSuggestionError(res.error || 'Unable to scan comments.');
+                      } else {
+                        const inserted = res && typeof res.inserted === 'number' ? res.inserted : 0;
+                        setToast?.(`Scanned Instagram comments (${inserted} new suggestions).`);
+                      }
+                    } catch (err: any) {
+                      setSuggestionError(err?.message || 'Unable to scan comments.');
+                    } finally {
+                      setIsScanningSuggestions(false);
+                    }
+                  }}
+                >
+                  {isScanningSuggestions ? 'SCANNING...' : 'Scan Comments'}
+                </Button>
+              )}
+            </div>
+
+            {suggestionError && (
+              <p className="field-error-msg" style={{ marginTop: '8px' }}>
+                {suggestionError}
+              </p>
+            )}
+
+            {pendingSuggestions.length === 0 ? (
+              <p className="perf-muted" style={{ marginTop: '8px', fontSize: '0.8rem' }}>
+                No pending Instagram comment lead suggestions.
+              </p>
+            ) : (
+              <div className="queue-cards-carousel" style={{ marginTop: '10px' }}>
+                {pendingSuggestions.map((s) => (
+                  <div key={s.id} className="queue-card">
+                    <div className="queue-card-top">
+                      <span className="queue-badge badge-info">@{s.igUsername}</span>
+                      <Pill>{s.matchedKeyword.toUpperCase()}</Pill>
+                    </div>
+                    <div className="queue-card-body">
+                      <p style={{ fontSize: '0.82rem', margin: '6px 0' }}>{s.commentText}</p>
+                      {s.postUrl && (
+                        <a
+                          href={s.postUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{ fontSize: '0.75rem', display: 'inline-block', marginBottom: '8px' }}
+                        >
+                          View Instagram Post ↗
+                        </a>
+                      )}
+                      {canWrite && (
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '6px' }}>
+                          {onAddSuggestionToLeads && (
+                            <Button
+                              type="button"
+                              variant="primary"
+                              disabled={suggestionBusyId === s.id}
+                              onClick={async () => {
+                                setSuggestionBusyId(s.id);
+                                try {
+                                  await onAddSuggestionToLeads(s.id);
+                                  setToast?.(`Added @${s.igUsername} to leads.`);
+                                } finally {
+                                  setSuggestionBusyId(null);
+                                }
+                              }}
+                            >
+                              Add to Leads
+                            </Button>
+                          )}
+                          {onDismissLeadSuggestion && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              disabled={suggestionBusyId === s.id}
+                              onClick={async () => {
+                                setSuggestionBusyId(s.id);
+                                try {
+                                  await onDismissLeadSuggestion(s.id);
+                                  setToast?.(`Dismissed @${s.igUsername}.`);
+                                } finally {
+                                  setSuggestionBusyId(null);
+                                }
+                              }}
+                            >
+                              Dismiss
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {/* TODAY'S & OVERDUE FOLLOW-UPS STRIP */}
       <section className="followup-queue-strip">
@@ -947,6 +1121,9 @@ export function LeadsView({
               const isWrongData = l.status === 'Wrong data';
               const isCancelledOrLost = l.status === 'Cancelled' || l.status === 'Lost';
               const isCallBookedOrHold = l.status === 'Call booked' || l.status === 'On hold';
+              const isOverdueActive =
+                !['Closed', 'Cancelled', 'Lost', 'Wrong data'].includes(l.status) &&
+                diffInfo.isOverdue;
               const isMissingRequiredFollowUp = isCallBookedOrHold && !l.followUp;
               const isExpanded = expandedLeadIds.has(l.id);
 
@@ -954,9 +1131,15 @@ export function LeadsView({
                 <React.Fragment key={l.id}>
                   <tr
                     className={`lead-row ${
-                      isWrongData ? 'row-wrong-data' : isCancelledOrLost ? 'row-cancelled' : ''
+                      isWrongData
+                        ? 'row-wrong-data'
+                        : isCancelledOrLost
+                        ? 'row-cancelled'
+                        : isOverdueActive
+                        ? 'queue-card-overdue'
+                        : ''
                     } ${isExpanded ? 'row-expanded' : ''}`}
-                    style={{ borderLeft: `3px solid ${statusCfg.color}` }}
+                    style={{ borderLeft: `3px solid ${isOverdueActive ? 'var(--red, #ef4444)' : statusCfg.color}` }}
                   >
                     {/* 1. LEAD & CONTACT */}
                     <td>
@@ -1111,6 +1294,17 @@ export function LeadsView({
                           <span className="act-icon">📝</span>
                           <span className="act-count">{l.activityLog?.length || 0}</span>
                         </button>
+                        {canWrite && !['Closed', 'Cancelled', 'Lost', 'Wrong data'].includes(l.status) && (
+                          <button
+                            type="button"
+                            className="action-btn"
+                            onClick={() => setLeadToMarkLost(l)}
+                            title="Mark lead as Lost"
+                            aria-label="Mark Lost"
+                          >
+                            Mark Lost
+                          </button>
+                        )}
                         {canDelete && (
                           <button
                             type="button"
@@ -1432,6 +1626,17 @@ export function LeadsView({
                   >
                     {isExpanded ? '▲ LESS' : '▼ DETAILS'}
                   </button>
+
+                  {canWrite && !['Closed', 'Cancelled', 'Lost', 'Wrong data'].includes(l.status) && (
+                    <button
+                      type="button"
+                      className="mobile-touch-btn"
+                      onClick={() => setLeadToMarkLost(l)}
+                      title="Mark lead as Lost"
+                    >
+                      Mark Lost
+                    </button>
+                  )}
 
                   {canDelete && (
                     <button
@@ -1998,7 +2203,7 @@ export function LeadsView({
             <div className="modal-head">
               <div>
                 <span className="eyebrow">MANDATORY STEP • POKA-YOKE</span>
-                <h3>SET CALL BOOKED DATE</h3>
+                <h3>SET FOLLOW-UP DATE</h3>
                 <small className="modal-sub-lead">LEAD: {callBookedModalLead.name}</small>
               </div>
               <button
@@ -2012,11 +2217,11 @@ export function LeadsView({
 
             <div className="modal-body">
               <p className="lead-popup-prompt">
-                To move <strong>{callBookedModalLead.name}</strong> to <strong>Call booked</strong>, you must set the scheduled date and time.
+                To move <strong>{callBookedModalLead.name}</strong> to <strong>{callBookedTargetStatus}</strong>, you must set a follow-up date.
               </p>
 
               <div className="modal-field-block">
-                <span className="eyebrow">SCHEDULED CALL DATE (REQUIRED):</span>
+                <span className="eyebrow">FOLLOW-UP DATE (REQUIRED):</span>
                 <Input
                   type="date"
                   min={getTodayDate()}
@@ -2037,7 +2242,46 @@ export function LeadsView({
                 CANCEL
               </Button>
               <Button type="button" variant="primary" onClick={confirmCallBooked}>
-                CONFIRM CALL BOOKING
+                CONFIRM {callBookedTargetStatus.toUpperCase()}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =========================================================================
+          4B. MARK LOST CONFIRMATION MODAL
+          ========================================================================= */}
+      {leadToMarkLost && (
+        <div className="modal-backdrop" onClick={() => setLeadToMarkLost(null)}>
+          <div className="modal-content lead-popup-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <div>
+                <span className="eyebrow">CONFIRM STATUS CHANGE</span>
+                <h3>MARK LEAD AS LOST?</h3>
+                <small className="modal-sub-lead">LEAD: {leadToMarkLost.name}</small>
+              </div>
+              <button
+                type="button"
+                className="modal-close-btn"
+                onClick={() => setLeadToMarkLost(null)}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="modal-body">
+              <p className="lead-popup-prompt">
+                Confirm marking <strong>{leadToMarkLost.name}</strong> as <strong>Lost</strong>.
+              </p>
+            </div>
+
+            <div className="modal-foot">
+              <Button type="button" onClick={() => setLeadToMarkLost(null)}>
+                CANCEL
+              </Button>
+              <Button type="button" variant="primary" onClick={confirmMarkLost}>
+                CONFIRM MARK LOST
               </Button>
             </div>
           </div>

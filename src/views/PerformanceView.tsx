@@ -1,8 +1,14 @@
 import { useMemo, useState } from 'react';
+import type { Item } from '@/types';
 import { Avatar, Button, Field, Input, Pill, SectionTitle, Select } from '@/components/ui';
 import { PerformanceAnalyticsSection } from '@/components/analytics/PerformanceAnalyticsSection';
 import { RewardsSection } from '@/components/rewards/RewardsSection';
 import { getTeamMemberAvatar, getUserDesignation } from '@/constants';
+import {
+  aggregateInstagramInsights,
+  formatClientInsightsReport,
+  formatMetricValue,
+} from '@/lib/publishing';
 import {
   buildHistoricalPerformance,
   classifyItemWorkState,
@@ -26,6 +32,7 @@ interface PerformanceViewProps {
   viewerAuth: PerformanceViewerAuth;
   onOpenItem: (itemId: string) => void;
   setToast?: (msg: string) => void;
+  items?: Item[];
   adminActions?: {
     isSubmitting: boolean;
     onScanOverdue: () => Promise<AccountabilityActionResult>;
@@ -56,7 +63,7 @@ function createIdempotencyKey(): string {
   return `adj-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function PerformanceView({ data, viewerAuth, onOpenItem, setToast, adminActions }: PerformanceViewProps) {
+export function PerformanceView({ data, viewerAuth, onOpenItem, setToast, items = [], adminActions }: PerformanceViewProps) {
   const [period, setPeriod] = useState<PerformancePeriod>('all');
   const [selectedMemberId, setSelectedMemberId] = useState<string>('ALL');
   const [scanConfirmOpen, setScanConfirmOpen] = useState(false);
@@ -153,6 +160,29 @@ export function PerformanceView({ data, viewerAuth, onOpenItem, setToast, adminA
     () => getReversedLedgerIds(data.ledgerEntries),
     [data.ledgerEntries]
   );
+
+  const insightsPeriodDays = period === 'last_30_days' || period === 'this_month' ? 30 : undefined;
+  const insightsSummary = useMemo(
+    () => aggregateInstagramInsights(items, insightsPeriodDays),
+    [items, insightsPeriodDays]
+  );
+
+  const formatDeltaBadge = (delta: number | null) => {
+    if (delta === null) return null;
+    const sign = delta > 0 ? '+' : '';
+    return `${sign}${delta}% vs prev`;
+  };
+
+  const handleCopyClientReport = async () => {
+    const periodLabel = PERIOD_LABELS.find((p) => p.id === period)?.label || 'All Time';
+    const report = formatClientInsightsReport(insightsSummary, { periodLabel });
+    try {
+      await navigator.clipboard?.writeText(report);
+      setToast?.('Client report copied.');
+    } catch {
+      setToast?.('Unable to copy client report.');
+    }
+  };
 
   return (
     <div className="perf-page">
@@ -285,6 +315,163 @@ export function PerformanceView({ data, viewerAuth, onOpenItem, setToast, adminA
                   : overview.teamScoreTotal}
             </strong>
             <small>Sum of verified ledger entries</small>
+          </div>
+        )}
+      </section>
+
+      {/* Phase 6: Instagram Insights Summary */}
+      <section className="perf-section" aria-label="Instagram Insights Summary">
+        <div className="perf-section-head">
+          <div>
+            <span className="eyebrow">SOCIAL PERFORMANCE</span>
+            <h2>INSTAGRAM INSIGHTS SUMMARY</h2>
+          </div>
+          <div className="perf-actions">
+            <Pill>{insightsSummary.totals.itemCount} POSTS TRACKED</Pill>
+            <Button variant="primary" onClick={() => void handleCopyClientReport()}>
+              COPY CLIENT REPORT
+            </Button>
+          </div>
+        </div>
+
+        <div className="perf-kpi-grid" style={{ marginBottom: '14px' }}>
+          {[
+            ['VIEWS', formatMetricValue(insightsSummary.totals.views), formatDeltaBadge(insightsSummary.delta.views)],
+            ['REACH', formatMetricValue(insightsSummary.totals.reach), formatDeltaBadge(insightsSummary.delta.reach)],
+            ['LIKES', formatMetricValue(insightsSummary.totals.likes), formatDeltaBadge(insightsSummary.delta.likes)],
+            ['COMMENTS', formatMetricValue(insightsSummary.totals.commentsCount), formatDeltaBadge(insightsSummary.delta.commentsCount)],
+            ['SHARES', formatMetricValue(insightsSummary.totals.shares), formatDeltaBadge(insightsSummary.delta.shares)],
+            ['SAVES', formatMetricValue(insightsSummary.totals.saves), formatDeltaBadge(insightsSummary.delta.saves)],
+            [
+              'AVG ENGAGEMENT RATE',
+              formatMetricValue(insightsSummary.totals.avgEngagementRate, '%'),
+              formatDeltaBadge(insightsSummary.delta.avgEngagementRate),
+            ],
+          ].map(([label, value, deltaText]) => (
+            <div key={label as string} className="perf-kpi-card">
+              <span className="eyebrow">{label}</span>
+              <strong>{value}</strong>
+              <small>{deltaText || (insightsPeriodDays ? 'No prior period data' : 'All tracked posts')}</small>
+            </div>
+          ))}
+        </div>
+
+        {insightsSummary.totals.itemCount === 0 ? (
+          <p className="perf-muted">No Instagram metric snapshots recorded for this period yet.</p>
+        ) : (
+          <div className="g6-grid">
+            <div className="g4-panel g6-card">
+              <div className="g4-panel-head">
+                <div>
+                  <span className="eyebrow">BREAKDOWN</span>
+                  <h3>BY FORMAT</h3>
+                </div>
+              </div>
+              <div className="perf-table-wrap">
+                <table className="perf-table">
+                  <thead>
+                    <tr>
+                      <th>FORMAT</th>
+                      <th>POSTS</th>
+                      <th>REACH</th>
+                      <th>VIEWS</th>
+                      <th>ER</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {insightsSummary.byType.map((row) => (
+                      <tr key={row.key}>
+                        <td>{row.key}</td>
+                        <td>{row.itemCount}</td>
+                        <td>{formatMetricValue(row.reach)}</td>
+                        <td>{formatMetricValue(row.views)}</td>
+                        <td>{formatMetricValue(row.engagementRate, '%')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="g4-panel g6-card">
+              <div className="g4-panel-head">
+                <div>
+                  <span className="eyebrow">BREAKDOWN</span>
+                  <h3>BY PILLAR</h3>
+                </div>
+              </div>
+              <div className="perf-table-wrap">
+                <table className="perf-table">
+                  <thead>
+                    <tr>
+                      <th>PILLAR</th>
+                      <th>POSTS</th>
+                      <th>REACH</th>
+                      <th>VIEWS</th>
+                      <th>ER</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {insightsSummary.byPillar.map((row) => (
+                      <tr key={row.key}>
+                        <td>{row.key}</td>
+                        <td>{row.itemCount}</td>
+                        <td>{formatMetricValue(row.reach)}</td>
+                        <td>{formatMetricValue(row.views)}</td>
+                        <td>{formatMetricValue(row.engagementRate, '%')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="g4-panel g6-card" style={{ gridColumn: '1 / -1' }}>
+              <div className="g4-panel-head">
+                <div>
+                  <span className="eyebrow">TOP PERFORMING CONTENT</span>
+                  <h3>HIGHEST REACH &amp; ENGAGEMENT</h3>
+                </div>
+              </div>
+              <div className="perf-table-wrap">
+                <table className="perf-table">
+                  <thead>
+                    <tr>
+                      <th>TITLE</th>
+                      <th>FORMAT</th>
+                      <th>PILLAR</th>
+                      <th>VIEWS</th>
+                      <th>REACH</th>
+                      <th>LIKES</th>
+                      <th>SAVES</th>
+                      <th>ER</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {insightsSummary.topPerformingItems.map((top) => (
+                      <tr key={top.id}>
+                        <td>
+                          <button
+                            type="button"
+                            className="perf-link-btn"
+                            onClick={() => onOpenItem(top.id)}
+                          >
+                            {top.title}
+                          </button>
+                        </td>
+                        <td>{top.type}</td>
+                        <td>{top.pillar}</td>
+                        <td>{formatMetricValue(top.views)}</td>
+                        <td>{formatMetricValue(top.reach)}</td>
+                        <td>{formatMetricValue(top.likes)}</td>
+                        <td>{formatMetricValue(top.saves)}</td>
+                        <td>{formatMetricValue(top.engagementRate, '%')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
         )}
       </section>

@@ -20,6 +20,7 @@ interface AppLayoutProps {
   theme?: Theme;
   onToggleTheme?: () => void;
   canAccessLeads?: boolean;
+  tokenHealth?: { status: 'ok' | 'expiring_soon' | 'expired' | 'missing'; daysRemaining?: number | null; error?: string | null } | null;
   presence?: {
     teammates: TeammatePresence[];
     connectionState: RealtimeConnectionState;
@@ -47,6 +48,7 @@ export function AppLayout({
   theme,
   onToggleTheme,
   canAccessLeads = false,
+  tokenHealth = null,
   presence,
   notifications,
 }: AppLayoutProps) {
@@ -324,6 +326,36 @@ export function AppLayout({
             )}
           </div>
         </header>
+
+        {tokenHealth &&
+          (tokenHealth.status === 'missing' ||
+            tokenHealth.status === 'expired' ||
+            tokenHealth.status === 'expiring_soon') && (
+            <div
+              className="perf-banner perf-banner-error"
+              role="alert"
+              style={{ margin: '12px 20px 0', padding: '10px 14px', fontSize: '0.82rem' }}
+            >
+              <div>
+                <strong>
+                  {tokenHealth.status === 'missing'
+                    ? 'Instagram Token Missing (Admin)'
+                    : tokenHealth.status === 'expired'
+                    ? 'Instagram Access Token Expired (Admin)'
+                    : `Instagram Access Token Expiring Soon${
+                        typeof tokenHealth.daysRemaining === 'number'
+                          ? ` (${tokenHealth.daysRemaining}d remaining)`
+                          : ''
+                      } (Admin)`}
+                </strong>
+                <p style={{ margin: '4px 0 0' }}>
+                  {tokenHealth.error ? `${tokenHealth.error} ` : ''}
+                  Rotate <code>META_IG_ACCESS_TOKEN</code> in Vercel Environment Variables (Meta
+                  Business Suite / Graph API Explorer → extend long-lived token) and redeploy.
+                </p>
+              </div>
+            </div>
+          )}
 
         <div className="workspace">{children}</div>
       </main>

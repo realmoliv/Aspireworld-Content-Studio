@@ -6,6 +6,7 @@ import {
   buildMetricSnapshotInput,
   canTransitionItemToReviewOrApproved,
   doesContentTypeRequirePublishedUrl,
+  evaluateAutoPublishReadiness,
   formatMetricValue,
   formatScheduledDateTime,
   isAwaitingPublicationConfirmation,
@@ -127,6 +128,9 @@ interface DetailDrawerProps {
   }) => Promise<void>;
   onAddMetricSnapshot?: (input: MetricSnapshotInput) => Promise<any>;
   onSyncInstagramMetrics?: () => Promise<{ ok: boolean; status?: string; error?: string } | void>;
+  onStageMedia?: (input: { driveUrl?: string; file?: File }) => Promise<{ ok: boolean; stagedMediaUrl?: string; error?: string } | void>;
+  onToggleAutoPublish?: (enabled: boolean) => Promise<void>;
+  onTriggerPublishScheduled?: () => Promise<{ ok: boolean; published?: number; error?: string } | void>;
   onAddComment?: (
     text: string,
     selectedMentions?: SelectedMention[]
@@ -206,6 +210,9 @@ export function DetailDrawer({
   onUpsertCaseStudy,
   onAddMetricSnapshot,
   onSyncInstagramMetrics,
+  onStageMedia,
+  onToggleAutoPublish,
+  onTriggerPublishScheduled,
   onAddComment,
   onEditComment,
   onDeleteComment,
@@ -346,6 +353,14 @@ export function DetailDrawer({
   const [failureReason, setFailureReason] = useState('');
   const [schedBusy, setSchedBusy] = useState(false);
   const [schedError, setSchedError] = useState<string | null>(null);
+  const [stageDriveUrl, setStageDriveUrl] = useState('');
+  const [stageBusy, setStageBusy] = useState(false);
+  const [stageError, setStageError] = useState<string | null>(null);
+  const [lastStageInput, setLastStageInput] = useState<{ driveUrl?: string; file?: File } | null>(null);
+  const [autoPublishBusy, setAutoPublishBusy] = useState(false);
+  const [autoPublishError, setAutoPublishError] = useState<string | null>(null);
+  const [publishNowBusy, setPublishNowBusy] = useState(false);
+  const [publishNowError, setPublishNowError] = useState<string | null>(null);
 
   // Phase 3: Publication Confirmation, URL Correction & Case Study local state
   const [showPublishConfirm, setShowPublishConfirm] = useState(false);
@@ -1217,6 +1232,94 @@ export function DetailDrawer({
                   </div>
                 )}
 
+                {/* Phase 6: Pre-Publish Checklist Gate & Auto-Publish */}
+                {(() => {
+                  const autoPublishReadiness = evaluateAutoPublishReadiness(item, item.scheduledAt);
+                  const isAutoOn = Boolean(item.autoPublishEnabled);
+                  return (
+                    <div style={{ marginTop: '12px', paddingTop: '10px', borderTop: '1px solid var(--line)' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <div>
+                          <span className="eyebrow">PRE-PUBLISH GATE</span>
+                          <strong style={{ display: 'block', fontSize: '0.84rem' }}>
+                            AUTO-PUBLISH: {isAutoOn ? 'ENABLED' : 'DISABLED'}
+                          </strong>
+                        </div>
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                          {canWrite && onToggleAutoPublish && (
+                            <Button
+                              type="button"
+                              variant={isAutoOn ? 'secondary' : 'primary'}
+                              disabled={autoPublishBusy || (!isAutoOn && !autoPublishReadiness.ok)}
+                              onClick={async () => {
+                                setAutoPublishBusy(true);
+                                setAutoPublishError(null);
+                                try {
+                                  await onToggleAutoPublish(!isAutoOn);
+                                  setToast(!isAutoOn ? 'Auto-publish enabled.' : 'Auto-publish disabled.');
+                                } catch (err: any) {
+                                  setAutoPublishError(err?.message || 'Unable to update auto-publish.');
+                                } finally {
+                                  setAutoPublishBusy(false);
+                                }
+                              }}
+                            >
+                              {autoPublishBusy
+                                ? 'SAVING...'
+                                : isAutoOn
+                                ? 'Disable Auto-Publish'
+                                : 'Schedule Auto-Publish'}
+                            </Button>
+                          )}
+                          {canWrite && onTriggerPublishScheduled && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              disabled={publishNowBusy}
+                              onClick={async () => {
+                                setPublishNowBusy(true);
+                                setPublishNowError(null);
+                                try {
+                                  const res = await onTriggerPublishScheduled();
+                                  if (res && res.ok === false) {
+                                    setPublishNowError(res.error || 'Publish trigger failed.');
+                                  } else {
+                                    const count = res && typeof res.published === 'number' ? res.published : 0;
+                                    setToast(`Publish check complete (${count} published).`);
+                                  }
+                                } catch (err: any) {
+                                  setPublishNowError(err?.message || 'Unable to trigger scheduled publish.');
+                                } finally {
+                                  setPublishNowBusy(false);
+                                }
+                              }}
+                            >
+                              {publishNowBusy ? 'PUBLISHING...' : 'Publish Due Now'}
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+
+                      {!autoPublishReadiness.ok && !isAutoOn && (
+                        <div style={{ marginTop: '6px', fontSize: '0.78rem', color: 'var(--red)' }}>
+                          <strong>Missing for Auto-Publish:</strong>{' '}
+                          {autoPublishReadiness.missing.join(' • ')}
+                        </div>
+                      )}
+                      {autoPublishError && (
+                        <div style={{ marginTop: '6px', fontSize: '0.78rem', color: 'var(--red)' }}>
+                          {autoPublishError}
+                        </div>
+                      )}
+                      {publishNowError && (
+                        <div style={{ marginTop: '6px', fontSize: '0.78rem', color: 'var(--red)' }}>
+                          {publishNowError}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {/* Phase 3: Confirm Publication */}
                 {canWrite && onConfirmPublication && item.status === 'Scheduled' && (
                   <div style={{ marginTop: '12px', paddingTop: '10px', borderTop: '1px solid var(--line)' }}>
@@ -1834,16 +1937,176 @@ export function DetailDrawer({
           )}
 
           {tab === 'assets' && (
-            <AssetUploadManager
-              itemId={item.id}
-              assets={item.assets || []}
-              onUpload={onUploadAsset || (async () => {})}
-              onAddExternalLink={onAddExternalAsset}
-              onDelete={onDeleteAsset || (async () => {})}
-              canWrite={canWrite}
-              isAdmin={isAdmin}
-              canDelete={effectiveCanDelete}
-            />
+            <>
+              <div className="spec-block" style={{ marginBottom: '14px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <div>
+                    <span className="eyebrow">META GRAPH API MEDIA STAGING</span>
+                    <h3>STAGE FOR PUBLISH</h3>
+                  </div>
+                  <Pill>{item.stagedMediaUrl ? 'STAGED' : 'NOT STAGED'}</Pill>
+                </div>
+
+                {item.stagedMediaUrl && (
+                  <p style={{ fontSize: '0.8rem', margin: '6px 0', wordBreak: 'break-all' }}>
+                    Staged URL:{' '}
+                    <a href={item.stagedMediaUrl} target="_blank" rel="noopener noreferrer">
+                      {item.stagedMediaUrl}
+                    </a>
+                  </p>
+                )}
+
+                {canWrite && onStageMedia && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '8px' }}>
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      <Input
+                        placeholder="Paste Google Drive link (Anyone with the link)..."
+                        value={stageDriveUrl}
+                        disabled={stageBusy}
+                        onChange={(e) => setStageDriveUrl(e.target.value)}
+                        style={{ flex: '1 1 240px' }}
+                      />
+                      <Button
+                        type="button"
+                        variant="primary"
+                        disabled={stageBusy || !stageDriveUrl.trim()}
+                        onClick={async () => {
+                          const input = { driveUrl: stageDriveUrl.trim() };
+                          setLastStageInput(input);
+                          setStageBusy(true);
+                          setStageError(null);
+                          try {
+                            const res = await onStageMedia(input);
+                            if (res && res.ok === false) {
+                              setStageError(res.error || 'Failed to stage media.');
+                            } else {
+                              setStageDriveUrl('');
+                              setToast('Media staged for publishing.');
+                            }
+                          } catch (err: any) {
+                            setStageError(err?.message || 'Failed to stage media.');
+                          } finally {
+                            setStageBusy(false);
+                          }
+                        }}
+                      >
+                        {stageBusy ? 'STAGING...' : 'Stage for Publish'}
+                      </Button>
+                    </div>
+
+                    {(item.assets || []).some((a) => a.external_url) && (
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                        <small className="muted">Quick stage existing link:</small>
+                        {(item.assets || [])
+                          .filter((a) => Boolean(a.external_url))
+                          .map((a, idx) => (
+                            <Button
+                              key={a.id || idx}
+                              type="button"
+                              variant="secondary"
+                              disabled={stageBusy}
+                              onClick={async () => {
+                                const input = { driveUrl: a.external_url! };
+                                setLastStageInput(input);
+                                setStageBusy(true);
+                                setStageError(null);
+                                try {
+                                  const res = await onStageMedia(input);
+                                  if (res && res.ok === false) {
+                                    setStageError(res.error || 'Failed to stage asset.');
+                                  } else {
+                                    setToast(`Staged "${a.name}".`);
+                                  }
+                                } catch (err: any) {
+                                  setStageError(err?.message || 'Failed to stage asset.');
+                                } finally {
+                                  setStageBusy(false);
+                                }
+                              }}
+                            >
+                              Stage: {a.name}
+                            </Button>
+                          ))}
+                      </div>
+                    )}
+
+                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                      <label style={{ fontSize: '0.78rem' }}>
+                        Or upload file directly to staging:{' '}
+                        <input
+                          type="file"
+                          accept="image/*,video/*"
+                          disabled={stageBusy}
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            const input = { file };
+                            setLastStageInput(input);
+                            setStageBusy(true);
+                            setStageError(null);
+                            try {
+                              const res = await onStageMedia(input);
+                              if (res && res.ok === false) {
+                                setStageError(res.error || 'Failed to upload & stage file.');
+                              } else {
+                                setToast(`Staged "${file.name}".`);
+                              }
+                            } catch (err: any) {
+                              setStageError(err?.message || 'Failed to upload & stage file.');
+                            } finally {
+                              setStageBusy(false);
+                              e.target.value = '';
+                            }
+                          }}
+                        />
+                      </label>
+                    </div>
+
+                    {stageError && (
+                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center', color: 'var(--red)', fontSize: '0.78rem', flexWrap: 'wrap' }}>
+                        <span>{stageError}</span>
+                        {lastStageInput && (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            disabled={stageBusy}
+                            onClick={async () => {
+                              setStageBusy(true);
+                              setStageError(null);
+                              try {
+                                const res = await onStageMedia(lastStageInput);
+                                if (res && res.ok === false) {
+                                  setStageError(res.error || 'Retry failed.');
+                                } else {
+                                  setToast('Media staged for publishing.');
+                                }
+                              } catch (err: any) {
+                                setStageError(err?.message || 'Retry failed.');
+                              } finally {
+                                setStageBusy(false);
+                              }
+                            }}
+                          >
+                            Retry
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <AssetUploadManager
+                itemId={item.id}
+                assets={item.assets || []}
+                onUpload={onUploadAsset || (async () => {})}
+                onAddExternalLink={onAddExternalAsset}
+                onDelete={onDeleteAsset || (async () => {})}
+                canWrite={canWrite}
+                isAdmin={isAdmin}
+                canDelete={effectiveCanDelete}
+              />
+            </>
           )}
 
           {tab === 'review' && (
