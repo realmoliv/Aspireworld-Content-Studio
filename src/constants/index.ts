@@ -145,6 +145,51 @@ export function getChecklistForType(type: ContentType): string[] {
 
 export const defaultChecklist: string[] = checklistMap.Reel;
 
+export const defaultTasksByContentType: Record<
+  string,
+  Array<{ roleLabel: string; isRequired: boolean }>
+> = {
+  Reel: [
+    { roleLabel: 'Script & Hook', isRequired: true },
+    { roleLabel: 'Shoot / Footage', isRequired: true },
+    { roleLabel: 'Video Edit & Captions', isRequired: true },
+    { roleLabel: 'Copy & Hashtags', isRequired: true },
+  ],
+  Carousel: [
+    { roleLabel: 'Slide Copy & Structure', isRequired: true },
+    { roleLabel: 'Slide Design', isRequired: true },
+    { roleLabel: 'Caption & CTA', isRequired: true },
+  ],
+  Post: [
+    { roleLabel: 'Creative Design', isRequired: true },
+    { roleLabel: 'Caption & Hashtags', isRequired: true },
+  ],
+  Story: [
+    { roleLabel: 'Story Frame Design / Clip', isRequired: true },
+    { roleLabel: 'Sticker & CTA Check', isRequired: false },
+  ],
+  'Story series': [
+    { roleLabel: 'Story Sequence Plan', isRequired: true },
+    { roleLabel: 'Frames Design / Clips', isRequired: true },
+    { roleLabel: 'CTA & Link Check', isRequired: true },
+  ],
+  'Festival Creative': [
+    { roleLabel: 'Festive Design', isRequired: true },
+    { roleLabel: 'Brand & Logo Check', isRequired: true },
+    { roleLabel: 'Caption Copy', isRequired: true },
+  ],
+  'Feed Video': [
+    { roleLabel: 'Script & Hook', isRequired: true },
+    { roleLabel: 'Video Edit & Captions', isRequired: true },
+    { roleLabel: 'Caption & CTA', isRequired: true },
+  ],
+  'UGC Video': [
+    { roleLabel: 'Creator Brief & Hook', isRequired: true },
+    { roleLabel: 'Raw Clip Capture', isRequired: true },
+    { roleLabel: 'Edit & Captions', isRequired: true },
+  ],
+};
+
 export const specMap: Record<string, string[]> = {
   Reel: [
     '1080 × 1920',

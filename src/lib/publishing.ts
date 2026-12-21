@@ -318,3 +318,412 @@ export function formatMetricValue(value: number | null | undefined, suffix = '')
   if (value === null || value === undefined) return '—';
   return `${value.toLocaleString('en-US')}${suffix}`;
 }
+
+export type AutoPublishReadinessResult = {
+  ok: boolean;
+  missing: string[];
+};
+
+/**
+ * Evaluate whether an item meets all Pre-Publish Checklist Gate requirements
+ * before enabling scheduled auto-publishing.
+ */
+export function evaluateAutoPublishReadiness(
+  item: Pick<Item, 'stagedMediaUrl' | 'copy' | 'tasks'>,
+  scheduledAtUtc?: string | null,
+  now: Date = new Date()
+): AutoPublishReadinessResult {
+  const missing: string[] = [];
+
+  if (!item.stagedMediaUrl || !item.stagedMediaUrl.trim()) {
+    missing.push('Staged media URL');
+  }
+
+  if (!item.copy?.caption || !item.copy.caption.trim()) {
+    missing.push('Caption copy');
+  }
+
+  const parsedScheduleMs = scheduledAtUtc ? Date.parse(scheduledAtUtc) : Number.NaN;
+  if (!scheduledAtUtc || Number.isNaN(parsedScheduleMs) || parsedScheduleMs <= now.getTime()) {
+    missing.push('Future scheduled date & time');
+  }
+
+  const unfinished = getUnfinishedRequiredTasks(item.tasks || []);
+  if (unfinished.length > 0) {
+    missing.push(
+      `Required contributor tasks (${unfinished.map((t) => t.roleLabel).join(', ')})`
+    );
+  }
+
+  return {
+    ok: missing.length === 0,
+    missing,
+  };
+}
+
+export type InsightsTotals = {
+  itemCount: number;
+  views: number | null;
+  reach: number | null;
+  likes: number | null;
+  commentsCount: number | null;
+  shares: number | null;
+  saves: number | null;
+  profileVisits: number | null;
+  follows: number | null;
+  linkClicks: number | null;
+  avgEngagementRate: number | null;
+};
+
+export type InsightsBreakdownRow = {
+  key: string;
+  itemCount: number;
+  views: number | null;
+  reach: number | null;
+  likes: number | null;
+  commentsCount: number | null;
+  shares: number | null;
+  saves: number | null;
+  engagementRate: number | null;
+};
+
+export type TopPerformingInsightItem = {
+  id: string;
+  title: string;
+  type: string;
+  pillar: string;
+  publishedUrl: string | null;
+  views: number | null;
+  reach: number | null;
+  likes: number | null;
+  commentsCount: number | null;
+  shares: number | null;
+  saves: number | null;
+  engagementRate: number | null;
+};
+
+export type InsightsPeriodDelta = {
+  views: number | null;
+  reach: number | null;
+  likes: number | null;
+  commentsCount: number | null;
+  shares: number | null;
+  saves: number | null;
+  avgEngagementRate: number | null;
+};
+
+export type InstagramInsightsSummary = {
+  periodDays: number | null;
+  totals: InsightsTotals;
+  previousTotals: InsightsTotals | null;
+  delta: InsightsPeriodDelta;
+  byType: InsightsBreakdownRow[];
+  byPillar: InsightsBreakdownRow[];
+  topPerformingItems: TopPerformingInsightItem[];
+};
+
+function getLatestSnapshotForItem(item: Item) {
+  const snapshots = item.metricSnapshots || [];
+  if (snapshots.length === 0) return null;
+  return [...snapshots].sort(
+    (a, b) => Date.parse(b.capturedAt) - Date.parse(a.capturedAt)
+  )[0];
+}
+
+function getEffectiveItemTimestampMs(item: Item, fallbackIso?: string): number | null {
+  const candidate =
+    item.actualPublishedAt ||
+    (item.date ? `${item.date}T00:00:00.000Z` : null) ||
+    fallbackIso ||
+    null;
+  if (!candidate) return null;
+  const ms = Date.parse(candidate);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+function sumNullableMetric(values: Array<number | null | undefined>): number | null {
+  let hasValue = false;
+  let total = 0;
+  for (const val of values) {
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      hasValue = true;
+      total += val;
+    }
+  }
+  return hasValue ? total : null;
+}
+
+function computeEngagementRatePercent(params: {
+  reach: number | null;
+  likes: number | null;
+  commentsCount: number | null;
+  shares: number | null;
+  saves: number | null;
+}): number | null {
+  if (params.reach === null || params.reach <= 0) return null;
+  const interactions = sumNullableMetric([
+    params.likes,
+    params.commentsCount,
+    params.shares,
+    params.saves,
+  ]);
+  if (interactions === null) return null;
+  return Math.round((interactions / params.reach) * 10000) / 100;
+}
+
+function computePercentageDelta(current: number | null, previous: number | null): number | null {
+  if (current === null || previous === null || previous === 0) return null;
+  return Math.round(((current - previous) / previous) * 1000) / 10;
+}
+
+function summarizeSnapshots(
+  entries: Array<{ item: Item; snapshot: NonNullable<ReturnType<typeof getLatestSnapshotForItem>> }>
+): InsightsTotals {
+  const views = sumNullableMetric(entries.map((e) => e.snapshot.views));
+  const reach = sumNullableMetric(entries.map((e) => e.snapshot.reach));
+  const likes = sumNullableMetric(entries.map((e) => e.snapshot.likes));
+  const commentsCount = sumNullableMetric(entries.map((e) => e.snapshot.commentsCount));
+  const shares = sumNullableMetric(entries.map((e) => e.snapshot.shares));
+  const saves = sumNullableMetric(entries.map((e) => e.snapshot.saves));
+  const profileVisits = sumNullableMetric(entries.map((e) => e.snapshot.profileVisits));
+  const follows = sumNullableMetric(entries.map((e) => e.snapshot.follows));
+  const linkClicks = sumNullableMetric(entries.map((e) => e.snapshot.linkClicks));
+  const avgEngagementRate = computeEngagementRatePercent({
+    reach,
+    likes,
+    commentsCount,
+    shares,
+    saves,
+  });
+
+  return {
+    itemCount: entries.length,
+    views,
+    reach,
+    likes,
+    commentsCount,
+    shares,
+    saves,
+    profileVisits,
+    follows,
+    linkClicks,
+    avgEngagementRate,
+  };
+}
+
+function buildBreakdownRows(
+  entries: Array<{ item: Item; snapshot: NonNullable<ReturnType<typeof getLatestSnapshotForItem>> }>,
+  getKey: (item: Item) => string
+): InsightsBreakdownRow[] {
+  const grouped = new Map<
+    string,
+    Array<{ item: Item; snapshot: NonNullable<ReturnType<typeof getLatestSnapshotForItem>> }>
+  >();
+
+  for (const entry of entries) {
+    const key = getKey(entry.item) || 'Other';
+    const list = grouped.get(key) || [];
+    list.push(entry);
+    grouped.set(key, list);
+  }
+
+  return Array.from(grouped.entries())
+    .map(([key, group]) => {
+      const totals = summarizeSnapshots(group);
+      return {
+        key,
+        itemCount: totals.itemCount,
+        views: totals.views,
+        reach: totals.reach,
+        likes: totals.likes,
+        commentsCount: totals.commentsCount,
+        shares: totals.shares,
+        saves: totals.saves,
+        engagementRate: totals.avgEngagementRate,
+      };
+    })
+    .sort((a, b) => (b.reach ?? -1) - (a.reach ?? -1) || (b.views ?? -1) - (a.views ?? -1));
+}
+
+/**
+ * Aggregate Instagram Insights across items using each item's latest metric snapshot.
+ * Preserves NULL as null when denominators or snapshots are absent (never coerces missing to 0).
+ */
+export function aggregateInstagramInsights(
+  items: Item[],
+  periodDays?: number | null,
+  now: Date = new Date()
+): InstagramInsightsSummary {
+  const withSnapshots = items
+    .map((item) => {
+      const snapshot = getLatestSnapshotForItem(item);
+      if (!snapshot) return null;
+      return {
+        item,
+        snapshot,
+        timestampMs: getEffectiveItemTimestampMs(item, snapshot.capturedAt),
+      };
+    })
+    .filter(
+      (
+        entry
+      ): entry is {
+        item: Item;
+        snapshot: NonNullable<ReturnType<typeof getLatestSnapshotForItem>>;
+        timestampMs: number | null;
+      } => entry !== null
+    );
+
+  const validPeriodDays =
+    typeof periodDays === 'number' && Number.isFinite(periodDays) && periodDays > 0
+      ? periodDays
+      : null;
+
+  let currentEntries = withSnapshots;
+  let previousEntries: typeof withSnapshots = [];
+
+  if (validPeriodDays !== null) {
+    const nowMs = now.getTime();
+    const periodMs = validPeriodDays * 24 * 60 * 60 * 1000;
+    const currentStartMs = nowMs - periodMs;
+    const previousStartMs = nowMs - 2 * periodMs;
+
+    currentEntries = withSnapshots.filter(
+      (e) => e.timestampMs !== null && e.timestampMs >= currentStartMs && e.timestampMs <= nowMs
+    );
+    previousEntries = withSnapshots.filter(
+      (e) =>
+        e.timestampMs !== null &&
+        e.timestampMs >= previousStartMs &&
+        e.timestampMs < currentStartMs
+    );
+  }
+
+  const totals = summarizeSnapshots(currentEntries);
+  const previousTotals =
+    validPeriodDays !== null && previousEntries.length > 0
+      ? summarizeSnapshots(previousEntries)
+      : null;
+
+  const delta: InsightsPeriodDelta = {
+    views: computePercentageDelta(totals.views, previousTotals?.views ?? null),
+    reach: computePercentageDelta(totals.reach, previousTotals?.reach ?? null),
+    likes: computePercentageDelta(totals.likes, previousTotals?.likes ?? null),
+    commentsCount: computePercentageDelta(
+      totals.commentsCount,
+      previousTotals?.commentsCount ?? null
+    ),
+    shares: computePercentageDelta(totals.shares, previousTotals?.shares ?? null),
+    saves: computePercentageDelta(totals.saves, previousTotals?.saves ?? null),
+    avgEngagementRate: computePercentageDelta(
+      totals.avgEngagementRate,
+      previousTotals?.avgEngagementRate ?? null
+    ),
+  };
+
+  const topPerformingItems: TopPerformingInsightItem[] = currentEntries
+    .map(({ item, snapshot }) => ({
+      id: item.id,
+      title: item.title,
+      type: item.type,
+      pillar: item.pillar,
+      publishedUrl: item.publishedUrl ?? null,
+      views: snapshot.views,
+      reach: snapshot.reach,
+      likes: snapshot.likes,
+      commentsCount: snapshot.commentsCount,
+      shares: snapshot.shares,
+      saves: snapshot.saves,
+      engagementRate: computeEngagementRatePercent({
+        reach: snapshot.reach,
+        likes: snapshot.likes,
+        commentsCount: snapshot.commentsCount,
+        shares: snapshot.shares,
+        saves: snapshot.saves,
+      }),
+    }))
+    .sort(
+      (a, b) =>
+        (b.reach ?? -1) - (a.reach ?? -1) ||
+        (b.views ?? -1) - (a.views ?? -1) ||
+        (b.likes ?? -1) - (a.likes ?? -1)
+    )
+    .slice(0, 5);
+
+  return {
+    periodDays: validPeriodDays,
+    totals,
+    previousTotals,
+    delta,
+    byType: buildBreakdownRows(currentEntries, (item) => item.type),
+    byPillar: buildBreakdownRows(currentEntries, (item) => item.pillar),
+    topPerformingItems,
+  };
+}
+
+function formatDeltaSuffix(delta: number | null): string {
+  if (delta === null) return '';
+  const sign = delta > 0 ? '+' : '';
+  return ` (${sign}${delta}% vs prev period)`;
+}
+
+/**
+ * Format an aggregated Instagram Insights summary into a clean Markdown/plain-text report
+ * for "Copy Client Report".
+ */
+export function formatClientInsightsReport(
+  summary: InstagramInsightsSummary,
+  options: { clientName?: string; periodLabel?: string } = {}
+): string {
+  const headerTitle = options.clientName
+    ? `${options.clientName} — Instagram Performance Report`
+    : 'Instagram Performance Report';
+  const periodLabel =
+    options.periodLabel ||
+    (summary.periodDays ? `Last ${summary.periodDays} Days` : 'All Time');
+
+  const { totals, delta } = summary;
+  const lines: string[] = [
+    `# ${headerTitle}`,
+    `Period: ${periodLabel} | Posts Tracked: ${totals.itemCount}`,
+    '',
+    '## Key Metrics',
+    `- Views: ${formatMetricValue(totals.views)}${formatDeltaSuffix(delta.views)}`,
+    `- Reach: ${formatMetricValue(totals.reach)}${formatDeltaSuffix(delta.reach)}`,
+    `- Likes: ${formatMetricValue(totals.likes)}${formatDeltaSuffix(delta.likes)}`,
+    `- Comments: ${formatMetricValue(totals.commentsCount)}${formatDeltaSuffix(delta.commentsCount)}`,
+    `- Shares: ${formatMetricValue(totals.shares)}${formatDeltaSuffix(delta.shares)}`,
+    `- Saves: ${formatMetricValue(totals.saves)}${formatDeltaSuffix(delta.saves)}`,
+    `- Avg Engagement Rate: ${formatMetricValue(totals.avgEngagementRate, '%')}${formatDeltaSuffix(delta.avgEngagementRate)}`,
+  ];
+
+  if (summary.byType.length > 0) {
+    lines.push('', '## By Content Format');
+    for (const row of summary.byType) {
+      lines.push(
+        `- ${row.key} (${row.itemCount}): Reach ${formatMetricValue(row.reach)} | Views ${formatMetricValue(row.views)} | ER ${formatMetricValue(row.engagementRate, '%')}`
+      );
+    }
+  }
+
+  if (summary.byPillar.length > 0) {
+    lines.push('', '## By Content Pillar');
+    for (const row of summary.byPillar) {
+      lines.push(
+        `- ${row.key} (${row.itemCount}): Reach ${formatMetricValue(row.reach)} | Views ${formatMetricValue(row.views)} | ER ${formatMetricValue(row.engagementRate, '%')}`
+      );
+    }
+  }
+
+  if (summary.topPerformingItems.length > 0) {
+    lines.push('', '## Top Performing Content');
+    summary.topPerformingItems.forEach((item, index) => {
+      const linkSuffix = item.publishedUrl ? ` (${item.publishedUrl})` : '';
+      lines.push(
+        `${index + 1}. ${item.title} [${item.type} · ${item.pillar}] — Reach: ${formatMetricValue(item.reach)}, Views: ${formatMetricValue(item.views)}, Likes: ${formatMetricValue(item.likes)}, Saves: ${formatMetricValue(item.saves)}${linkSuffix}`
+      );
+    });
+  }
+
+  return lines.join('\n');
+}

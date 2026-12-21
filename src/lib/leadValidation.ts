@@ -1,5 +1,34 @@
 export const VALID_LEAD_SOURCES = ['Ad', 'Organic', 'Outreach', 'Referral'] as const;
 
+export const FOLLOW_UP_REQUIRED_LEAD_STATUSES = ['Qualified', 'Call booked'] as const;
+
+export function doesLeadStatusRequireFollowUp(status?: string | null): boolean {
+  const normalized = (status || '').trim();
+  return (FOLLOW_UP_REQUIRED_LEAD_STATUSES as readonly string[]).includes(normalized);
+}
+
+/**
+ * Enforce that a valid YYYY-MM-DD follow-up date is present when transitioning
+ * a lead to 'Qualified' or 'Call booked'.
+ */
+export function validateLeadStatusTransition(input: {
+  nextStatus: string;
+  followUp?: string | null;
+}): { ok: true } | { ok: false; error: string } {
+  const nextStatus = (input.nextStatus || '').trim();
+  if (!doesLeadStatusRequireFollowUp(nextStatus)) {
+    return { ok: true };
+  }
+  const followUp = (input.followUp || '').trim();
+  if (!followUp || !parseCalendarDate(followUp)) {
+    return {
+      ok: false,
+      error: `Follow-up date is required when transitioning a lead to '${nextStatus}'.`,
+    };
+  }
+  return { ok: true };
+}
+
 export const VALID_DATE_CHANGE_REASONS = [
   'Client rescheduled',
   'We rescheduled',

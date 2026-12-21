@@ -88,3 +88,39 @@ export function parseInstagramInsightsPayload(
     notes: 'Auto-synced via Meta Graph API v21.0',
   };
 }
+
+export const DEFAULT_LEAD_INTENT_KEYWORDS = [
+  'price',
+  'rate',
+  'collab',
+  'models',
+  'book',
+  'dm',
+  'interested',
+  'info',
+] as const;
+
+/**
+ * Match the first lead-intent keyword present in an Instagram comment (case-insensitive, word-boundary safe).
+ */
+export function matchLeadIntentKeyword(
+  commentText: string,
+  keywords: readonly string[] = DEFAULT_LEAD_INTENT_KEYWORDS
+): string | null {
+  const text = (commentText || '').trim();
+  if (!text) return null;
+
+  for (const rawKeyword of keywords) {
+    const keyword = rawKeyword.trim();
+    if (!keyword) continue;
+    const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = /^\w+$/.test(keyword)
+      ? new RegExp(`\\b${escaped}\\b`, 'i')
+      : new RegExp(escaped, 'i');
+    if (pattern.test(text)) {
+      return keyword.toLowerCase();
+    }
+  }
+
+  return null;
+}

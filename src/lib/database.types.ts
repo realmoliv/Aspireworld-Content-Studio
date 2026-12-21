@@ -83,6 +83,10 @@ export interface Database {
           metrics_sync_status: 'idle' | 'syncing' | 'synced' | 'error' | 'not_configured' | null;
           metrics_last_synced_at: string | null;
           metrics_sync_error: string | null;
+          staged_media_url: string | null;
+          staged_media_path: string | null;
+          auto_publish_enabled: boolean;
+          publish_idempotency_key: string | null;
         };
         Insert: {
           id?: string;
@@ -120,6 +124,10 @@ export interface Database {
           metrics_sync_status?: 'idle' | 'syncing' | 'synced' | 'error' | 'not_configured' | null;
           metrics_last_synced_at?: string | null;
           metrics_sync_error?: string | null;
+          staged_media_url?: string | null;
+          staged_media_path?: string | null;
+          auto_publish_enabled?: boolean;
+          publish_idempotency_key?: string | null;
         };
         Update: {
           id?: string;
@@ -157,6 +165,10 @@ export interface Database {
           metrics_sync_status?: 'idle' | 'syncing' | 'synced' | 'error' | 'not_configured' | null;
           metrics_last_synced_at?: string | null;
           metrics_sync_error?: string | null;
+          staged_media_url?: string | null;
+          staged_media_path?: string | null;
+          auto_publish_enabled?: boolean;
+          publish_idempotency_key?: string | null;
         };
         Relationships: [
           {
@@ -969,6 +981,58 @@ export interface Database {
         Insert: never;
         Update: never;
         Relationships: [];
+      };
+      instagram_lead_suggestions: {
+        Row: {
+          id: string;
+          source_item_id: string | null;
+          ig_comment_id: string;
+          ig_username: string;
+          comment_text: string;
+          post_url: string | null;
+          matched_keyword: string;
+          status: 'pending' | 'added' | 'dismissed';
+          converted_lead_id: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          source_item_id?: string | null;
+          ig_comment_id: string;
+          ig_username: string;
+          comment_text: string;
+          post_url?: string | null;
+          matched_keyword: string;
+          status?: 'pending' | 'added' | 'dismissed';
+          converted_lead_id?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          source_item_id?: string | null;
+          ig_comment_id?: string;
+          ig_username?: string;
+          comment_text?: string;
+          post_url?: string | null;
+          matched_keyword?: string;
+          status?: 'pending' | 'added' | 'dismissed';
+          converted_lead_id?: string | null;
+          created_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: 'instagram_lead_suggestions_source_item_id_fkey';
+            columns: ['source_item_id'];
+            referencedRelation: 'items';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'instagram_lead_suggestions_converted_lead_id_fkey';
+            columns: ['converted_lead_id'];
+            referencedRelation: 'leads';
+            referencedColumns: ['id'];
+          },
+        ];
       };
     };
     Views: {

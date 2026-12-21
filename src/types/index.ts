@@ -225,6 +225,25 @@ export type Item = {
   metricsSyncStatus?: MetricsSyncStatus | null;
   metricsLastSyncedAt?: string | null;
   metricsSyncError?: string | null;
+  stagedMediaUrl?: string | null;
+  stagedMediaPath?: string | null;
+  autoPublishEnabled?: boolean;
+  publishIdempotencyKey?: string | null;
+};
+
+export type InstagramLeadSuggestionStatus = 'pending' | 'added' | 'dismissed';
+
+export type InstagramLeadSuggestion = {
+  id: string;
+  sourceItemId: string | null;
+  igCommentId: string;
+  igUsername: string;
+  commentText: string;
+  postUrl: string | null;
+  matchedKeyword: string;
+  status: InstagramLeadSuggestionStatus;
+  convertedLeadId: string | null;
+  createdAt: string;
 };
 
 export type LeadStatus =
