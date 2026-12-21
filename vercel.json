@@ -4,6 +4,10 @@
     {
       "path": "/api/instagram/cron-sync",
       "schedule": "0 2 * * *"
+    },
+    {
+      "path": "/api/instagram/publish-scheduled",
+      "schedule": "0 3 * * *"
     }
   ],
   "rewrites": [
